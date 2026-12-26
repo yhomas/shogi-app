@@ -2,8 +2,7 @@
 //
 // 表示の約束（仕様 4.2）:
 //   - 自分の利き数はマスの右下に青、相手の利き数は左上に赤
-//   - 濃さは利きの数に応じて5段階（attackOpacity）
-//   - 自分の利きと相手の利きが両方あるマスは、斜めに2分割して左上が赤・右下が青
+//   - マスの色付けはしない（利きは数字だけで示す）
 //   - 相手の駒は180度回転して置く
 //
 // DOM の組み立てだけを行い、状態は持たない。呼ばれるたびに rootEl を作り直す。
@@ -16,36 +15,6 @@ const PROMOTED_GLYPH = { P: "と", L: "杏", N: "圭", S: "全", B: "馬", R: "�
 
 // 駒の大きさの比率（王将を 1.0 とした）。実物の駒の大きさに合わせている。
 const PIECE_SCALE = { K: 1.0, R: 0.92, B: 0.92, G: 0.85, S: 0.85, N: 0.78, L: 0.78, P: 0.72 };
-
-const OPACITY_BY_COUNT = { 0: 0, 1: 0.15, 2: 0.3, 3: 0.45, 4: 0.6 };
-const OPACITY_MAX = 0.75;
-
-const MINE_RGB = "60, 120, 220";
-const OPP_RGB = "220, 60, 60";
-
-/**
- * 利き数に対応する色の濃さ。0 なら塗らない。
- * @param {number} count
- * @returns {number} 0 から 0.75
- */
-export function attackOpacity(count) {
-  if (count <= 0) return 0;
-  return OPACITY_BY_COUNT[count] ?? OPACITY_MAX;
-}
-
-function rgba(rgb, alpha) {
-  return `rgba(${rgb}, ${alpha})`;
-}
-
-function squareBackground(mineCount, oppCount) {
-  if (mineCount > 0 && oppCount > 0) {
-    // 左上が相手（赤）、右下が自分（青）
-    return `linear-gradient(to bottom right, ${rgba(OPP_RGB, attackOpacity(oppCount))} 50%, ${rgba(MINE_RGB, attackOpacity(mineCount))} 50%)`;
-  }
-  if (mineCount > 0) return rgba(MINE_RGB, attackOpacity(mineCount));
-  if (oppCount > 0) return rgba(OPP_RGB, attackOpacity(oppCount));
-  return "";
-}
 
 function pieceGlyph(piece) {
   if (piece.promoted) return PROMOTED_GLYPH[piece.type] ?? PIECE_GLYPH[piece.type];
@@ -94,8 +63,6 @@ export function renderBoard(rootEl, position, options = {}) {
       square.dataset.index = String(index);
       square.dataset.column = String(column);
       square.dataset.rank = String(rank);
-
-      // マスの色付けはしない（利きは数字だけで示す）
 
       const piece = position.board[index];
       if (piece) {

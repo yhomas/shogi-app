@@ -15,7 +15,6 @@ import { boardToSfen, engineToSquare, squareToEngine } from "./coords.js";
 import { countAttacks } from "./attack-map.js";
 import { renderBoard } from "./board.js";
 import { lastMoveMark } from "./last-move.js";
-import { parseSquareInput } from "./square-input.js";
 import { describeScore, formatPv } from "./pv-text.js";
 import { shogiMoveText, shogiPvText } from "./move-text.js";
 import { createEngine, guardCrossOriginIsolation } from "./usi-engine.js";
@@ -72,9 +71,6 @@ const ui = {
   itemCondition: document.getElementById("item-condition"),
   itemHint: document.getElementById("item-hint"),
   itemPiece: document.getElementById("item-piece"),
-  itemSquares: document.getElementById("item-squares"),
-  itemCount: document.getElementById("item-count"),
-  itemPly: document.getElementById("item-ply"),
   itemPriority: document.getElementById("item-priority"),
   itemAdd: document.getElementById("item-add"),
   itemList: document.getElementById("item-list"),
@@ -417,7 +413,6 @@ function buildContext() {
     // 直前の手で取った駒（相手の手は最後の履歴、自分の手はその1つ前の履歴から見る）
     opponentCaptured: capturedPiece(lastMoveInfo, beforeOpponent?.position),
     myCaptured: capturedPiece(beforeOpponent?.lastMoveInfo, beforeMine?.position),
-    ply: plyCount,
     mySide,
   };
 }
@@ -862,6 +857,7 @@ function conditionLabel(condition) {
   const found = CONDITION_TYPES.find(([type]) => type === condition.type);
   const base = found ? found[1] : condition.type;
   const extras = [];
+  // マス・持ち駒の数・手数は、以前の版で登録した項目にだけ付いている（今は登録できない）
   if (condition.piece) extras.push(`駒: ${pieceLabel(condition.piece)}`);
   if (condition.squares?.length) extras.push(`マス: ${condition.squares.join(" ")}`);
   if (condition.count !== undefined) extras.push(`持ち駒: ${condition.count}以下`);
@@ -904,7 +900,7 @@ const CONDITION_FIELDS = {
 /** 条件に合わせて入力欄を出し分ける。 */
 function updateConditionFields() {
   const found = CONDITION_FIELDS[ui.itemCondition.value];
-  const fields = found ? found.fields : ["piece", "squares", "count", "ply"];
+  const fields = found ? found.fields : ["piece"];
   for (const el of document.querySelectorAll("[data-field]")) {
     el.hidden = !fields.includes(el.dataset.field);
   }
@@ -1036,21 +1032,6 @@ function addItem() {
   }
   const condition = { type: ui.itemCondition.value };
   if (ui.itemPiece.value.trim()) condition.piece = ui.itemPiece.value.trim();
-  const rawSquares = ui.itemSquares.value.split(/[,\s、]+/).filter(Boolean);
-  const squares = [];
-  const badSquares = [];
-  for (const entry of rawSquares) {
-    const parsed = parseSquareInput(entry);
-    if (parsed) squares.push(parsed);
-    else badSquares.push(entry);
-  }
-  if (badSquares.length > 0) {
-    setItemStatus(`マスの書き方が分かりません: ${badSquares.join("、")}（例: ７六 または c4）`);
-    return;
-  }
-  if (squares.length) condition.squares = squares;
-  if (ui.itemCount.value !== "") condition.count = Number(ui.itemCount.value);
-  if (ui.itemPly.value !== "") condition.ply = Number(ui.itemPly.value);
 
   const item = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -1068,9 +1049,6 @@ function addItem() {
 
   ui.itemText.value = "";
   ui.itemPiece.value = "";
-  ui.itemSquares.value = "";
-  ui.itemCount.value = "";
-  ui.itemPly.value = "";
   ui.itemGroup.value = "";
   closeGroupMenu();
   setItemStatus(`追加しました: ${text}`);

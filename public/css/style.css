@@ -34,8 +34,6 @@ body {
 
 .notfound { padding: 24px; }
 
-.controls { display: flex; align-items: center; gap: 6px; font-size: 14px; }
-
 /* 盤面。--sq が1マスの大きさで、盤の幅と文字の大きさがここから決まる（:root で定義）。
    22px は body の余白(8*2)と外枠(3*2)。
    横幅が足りない画面では、マスが小さくなって収まる（横スクロールを出さない）。

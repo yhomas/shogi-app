@@ -98,7 +98,7 @@ function handHas(position, side, spec) {
  * context.opponentCaptured / myCaptured は「直前の手で取った駒」（無ければ null）。
  * 盤面からは分からない（取った駒はもう盤上に無い）ので、呼ぶ側が渡す。
  * @param {{type: string, piece?: string}} condition
- * @param {{position: object, lastMove: string|null, lastMoveInfo?: object|null, opponentCaptured?: object|null, myCaptured?: object|null, ply: number, mySide: "w"|"b"}} context
+ * @param {{position: object, lastMove: string|null, lastMoveInfo?: object|null, opponentCaptured?: object|null, myCaptured?: object|null, mySide: "w"|"b"}} context
  * @returns {boolean}
  */
 export function matchesCondition(condition, context) {

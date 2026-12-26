@@ -89,16 +89,6 @@ export function loadGame(storage) {
   };
 }
 
-/** 保存を消す（新しい対局を始めるときなどに使う）。 */
-export function clearGame(storage) {
-  try {
-    storage.removeItem(GAME_KEY);
-    return true;
-  } catch (error) {
-    return false;
-  }
-}
-
 /** 続きがあるかどうか（復元したことを知らせるかどうかの判断に使う）。 */
 export function hasProgress(game) {
   if (!game) return false;

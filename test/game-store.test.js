@@ -6,7 +6,6 @@ import {
   GAME_KEY,
   GAME_VERSION,
   HISTORY_LIMIT,
-  clearGame,
   hasProgress,
   loadGame,
   saveGame,
@@ -131,12 +130,7 @@ test("保存できない環境でも落ちない（容量オーバーなど）",
   assert.equal(saveGame(storage, sampleState()), false);
 });
 
-test("消せる", () => {
-  const storage = fakeStorage();
-  saveGame(storage, sampleState());
-  assert.ok(loadGame(storage));
-  assert.equal(clearGame(storage), true);
-  assert.equal(loadGame(storage), null);
+test("続きが無いときは、復元を知らせない", () => {
   assert.equal(hasProgress(null), false);
   // 進みが無いゲームでは、知らせない判定になる
   assert.equal(hasProgress({ plyCount: 0, history: [], redoStack: [] }), false);

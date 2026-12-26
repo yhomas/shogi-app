@@ -7,9 +7,6 @@
 //
 // 座標変換（coords.js）はここでは使わない。添字の計算は算術だけで閉じる。
 
-/** 駒の種類。歩・香・桂・銀・金・角・飛・玉。 */
-export const PIECE_TYPES = ["P", "L", "N", "S", "G", "B", "R", "K"];
-
 /** 持ち駒になる種類（玉はならない）。 */
 export const HAND_PIECE_TYPES = ["P", "L", "N", "S", "G", "B", "R"];
 

@@ -6,7 +6,6 @@ import { createInitialPosition } from "../public/js/state.js";
 const ctx = (over = {}) => ({
   position: createInitialPosition(),
   lastMove: null,
-  ply: 0,
   mySide: "w",
   ...over,
 });
