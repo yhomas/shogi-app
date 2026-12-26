@@ -25,7 +25,7 @@ tools/check-headers.sh
 単体テストは Node.js の組み込みテストランナーを使う。依存パッケージは無い。
 
 ```bash
-npm test        # node --test test/
+npm test        # node --test
 ```
 
 ## 配信
