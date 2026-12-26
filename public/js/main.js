@@ -12,7 +12,9 @@
 
 import { createInitialPosition, boardIndex } from "./state.js";
 import { boardToSfen, engineToSquare, squareToEngine } from "./coords.js";
-import { countAttacks } from "./attack-map.js";
+import { attackSources, countAttacks } from "./attack-map.js";
+import { GUIDE_TYPES } from "./drill.js";
+import { createDrill } from "./drill-view.js";
 import { renderBoard } from "./board.js";
 import { lastMoveMark } from "./last-move.js";
 import { describeScore, formatPv } from "./pv-text.js";
@@ -74,6 +76,7 @@ const ui = {
   itemCondition: document.getElementById("item-condition"),
   itemHint: document.getElementById("item-hint"),
   itemPiece: document.getElementById("item-piece"),
+  itemGuide: document.getElementById("item-guide"),
   itemPriority: document.getElementById("item-priority"),
   itemAdd: document.getElementById("item-add"),
   itemList: document.getElementById("item-list"),
@@ -98,6 +101,10 @@ const ui = {
   analysisNote: document.getElementById("analysis-note"),
   analysisSummary: document.getElementById("analysis-summary"),
   pvList: document.getElementById("pv-list"),
+  drillGroup: document.getElementById("drill-group"),
+  drillStart: document.getElementById("drill-start"),
+  drillStop: document.getElementById("drill-stop"),
+  drillStatus: document.getElementById("drill-status"),
 };
 
 let position = createInitialPosition();
@@ -234,16 +241,20 @@ function render() {
   syncAttackToggles();
   updateStrengthFields();
   // AIの手番中は利きの表示を消す
-  const mode = phase === "thinking" ? "none" : attackMode();
-  renderBoard(ui.board, position, {
-    attacks: countAttacks(position),
+  // 鍛錬ガイドの間は、ガイドの局面と印を重ねる（取り合いの手順を盤で見せることがある）
+  const guide = drill.view();
+  const shown = guide?.position ?? position;
+  const mode = phase === "thinking" || guide?.hideNumbers ? "none" : attackMode();
+  renderBoard(ui.board, shown, {
+    attacks: countAttacks(shown),
     mode,
     mySide,
     selected: selectedIndex(),
     destinations: destinationIndexes(),
-    lastMove: lastMoveIndex(),
+    lastMove: guide ? null : lastMoveIndex(),
+    marks: guide?.marks ?? null,
   });
-  renderHands();
+  renderHands(shown.hands);
   syncControlStates();
   renderMessage();
   updateAnalysisPanelState();
@@ -259,9 +270,9 @@ function syncControlStates() {
   ui.redo.disabled = redoStack.length === 0 || phase === "thinking" || phase === "idle";
 }
 
-function renderHands() {
-  renderHand(ui.handMine, position.hands[mySide], true);
-  renderHand(ui.handOpp, position.hands[opponentOf(mySide)], false);
+function renderHands(hands) {
+  renderHand(ui.handMine, hands[mySide], !drill.active);
+  renderHand(ui.handOpp, hands[opponentOf(mySide)], false);
 }
 
 function renderHand(host, hand, clickable) {
@@ -305,7 +316,7 @@ function renderHand(host, hand, clickable) {
 }
 
 function onHandClick(type) {
-  if (phase !== "human" || position.turn !== mySide) return;
+  if (phase !== "human" || position.turn !== mySide || drill.active) return;
   const from = `${type}@`;
   const dests = destinationsFrom(legalMoves, from);
   if (dests.length === 0) return;
@@ -317,6 +328,11 @@ function onHandClick(type) {
 
 function onSquareClick(column, rank) {
   if (phase !== "human" || position.turn !== mySide) return;
+  // ガイドの間は指せない。盤は、ガイドの答えを選ぶのに使う
+  if (drill.active) {
+    drill.onSquare(boardIndex(column, rank));
+    return;
+  }
   const square = squareToEngine(column, rank);
 
   // 点滅している行き先をタップした → 指す
@@ -433,6 +449,7 @@ function closeCheckPanel() {
   ui.checkPanel.hidden = true;
   ui.checkList.textContent = "";
   ui.checkMove.textContent = "";
+  drill.stop(); // 局面が変わるので、ガイドも終える
 }
 
 /** 相手の直前の手を、棋譜と同じ書き方（△３四歩）で示す。無ければ空文字。 */
@@ -541,12 +558,175 @@ function showTurnChecks() {
     return;
   }
   const items = evaluate(checkItems, buildContext());
+  const guided = drillItems(items);
+  if (guided.length > 0 && legalMoves.length > 0) {
+    closeCheckPanel();
+    clearSelection();
+    clearAnalysis(); // 候補手が見えると練習にならないので、ガイドが終わってから出す
+    cancelAnalysis();
+    drill.start({ items: guided, position, side: mySide, style: drillConfig.style, sources: attackSources(position) });
+    return;
+  }
   if (items.length === 0) {
     closeCheckPanel();
     return;
   }
+  drill.stop();
   openCheckPanel(items);
 }
+
+// ---- 鍛錬ガイド ----
+
+const DRILL_KEY = "shogi-app.drill.v1";
+const ALL_GROUPS = "*"; // 「すべての項目」。グループに入れていない項目だけなら空文字
+
+function loadDrillConfig() {
+  const fallback = { on: false, group: null, style: "answer" };
+  try {
+    const saved = JSON.parse(localStorage.getItem(DRILL_KEY) ?? "null");
+    if (!saved || typeof saved !== "object") return fallback;
+    return {
+      on: saved.on === true,
+      group: typeof saved.group === "string" ? saved.group : null,
+      style: saved.style === "show" ? "show" : "answer",
+    };
+  } catch (error) {
+    return fallback;
+  }
+}
+
+let drillConfig = loadDrillConfig();
+
+/** 設定を変える。端末に残せたら true。 */
+function setDrillConfig(changes) {
+  drillConfig = { ...drillConfig, ...changes };
+  try {
+    localStorage.setItem(DRILL_KEY, JSON.stringify(drillConfig));
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+const inDrillGroup = (item, group) => group === ALL_GROUPS || itemGroupName(item) === group;
+
+/** ガイドで確かめる項目。登録の一覧と同じ順に並べる。使わない設定なら空。 */
+function drillItems(items) {
+  if (!drillConfig.on || drillConfig.group === null) return [];
+  return checkItems.filter((item) => items.includes(item) && inDrillGroup(item, drillConfig.group));
+}
+
+const drill = createDrill({
+  elements: {
+    panel: document.getElementById("drill-panel"),
+    progress: document.getElementById("drill-progress"),
+    title: document.getElementById("drill-title"),
+    question: document.getElementById("drill-question"),
+    answer: document.getElementById("drill-answer"),
+    result: document.getElementById("drill-result"),
+    next: document.getElementById("drill-next"),
+    skip: document.getElementById("drill-skip"),
+  },
+  render,
+  onFinish() {
+    render();
+    maybeAnalyze();
+  },
+  findMate,
+});
+
+const MATE_SEARCH_MS = 3000;
+
+/**
+ * その局面の手番側から詰むかを、エンジンに調べさせる（強さの設定によらず全力で読む）。
+ * @returns {Promise<{pv: string[]}|null|undefined>} 詰まなければ null、調べられなければ undefined
+ */
+async function findMate(target) {
+  if (!engine) return undefined;
+  const token = (analysisToken += 1);
+  let mate = null;
+  const unsubscribe = engine.subscribe((line) => {
+    if (!line.startsWith("info ") || !/\bpv /.test(line) || token !== analysisToken) return;
+    if (/\b(lowerbound|upperbound)\b/.test(line)) return;
+    const moves = Number(line.match(/\bscore mate (-?\d+)/)?.[1] ?? 0);
+    mate = moves > 0 ? { pv: line.match(/\bpv (.+)$/)[1].trim().split(/\s+/) } : null;
+  });
+  try {
+    await stopRunningSearch();
+    if (token !== analysisToken) return undefined;
+    applyStrengthSettings();
+    engine.setOption("MultiPV", 1);
+    engine.setOption("UCI_LimitStrength", "false");
+    engine.setOption("Skill Level", 20);
+    engine.setPositionSfen(boardToSfen(target));
+    await runSearch(() => engine.goMovetime(MATE_SEARCH_MS), unsubscribe);
+    return token === analysisToken ? mate : undefined;
+  } catch (error) {
+    return undefined;
+  } finally {
+    unsubscribe();
+  }
+}
+
+/** ダイアログの選択肢を、いまの項目とグループに合わせる。 */
+function openDrillDialog() {
+  const groups = [...knownGroupNames()];
+  const choices = groups.map((name) => [name, `グループ「${name}」`]);
+  if (checkItems.some((item) => itemGroupName(item) === "")) choices.push(["", "グループに入れていない項目"]);
+  if (checkItems.length > 0) choices.push([ALL_GROUPS, "すべての項目"]);
+
+  ui.drillGroup.textContent = "";
+  for (const [value, label] of choices) {
+    const count = checkItems.filter((item) => item.enabled !== false && inDrillGroup(item, value)).length;
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = `${label}（${count}件）`;
+    ui.drillGroup.appendChild(option);
+  }
+  const preferred = drillConfig.group ?? (groups.includes("終盤") ? "終盤" : null);
+  if (choices.some(([value]) => value === preferred)) ui.drillGroup.value = preferred;
+  for (const radio of document.querySelectorAll('input[name="drill-style"]')) {
+    radio.checked = radio.value === drillConfig.style;
+  }
+  ui.drillStart.disabled = choices.length === 0;
+  ui.drillStop.hidden = !drillConfig.on;
+  ui.drillStart.textContent = drillConfig.on ? "この内容で始め直す" : "ガイドを始める";
+  if (choices.length === 0) ui.drillStatus.textContent = "先に「思考チェック編集」で項目を登録してください。";
+  else ui.drillStatus.textContent = drillConfig.on ? "いまガイドを使っています。" : "";
+  document.getElementById("dlg-drill").showModal();
+}
+
+document.getElementById("open-drill").addEventListener("click", openDrillDialog);
+
+ui.drillStart.addEventListener("click", () => {
+  const group = ui.drillGroup.value;
+  if (!checkItems.some((item) => item.enabled !== false && inDrillGroup(item, group))) {
+    ui.drillStatus.textContent = "有効な項目がありません。「思考チェック編集」で有効にしてください。";
+    return;
+  }
+  const style = document.querySelector('input[name="drill-style"]:checked')?.value ?? "answer";
+  const saved = setDrillConfig({ on: true, group, style });
+  document.getElementById("dlg-drill").close();
+  showTurnChecks(); // 自分の手番なら、いまの局面から始まる
+  render();
+  if (!saved) showNotice("ガイドの設定を保存できませんでした（閉じるまでは有効です）。");
+  else if (!drill.active) {
+    showNotice(
+      phase === "human" && position.turn === mySide
+        ? "いまの局面で条件に当てはまる項目がありません。当てはまる手番でガイドが出ます。"
+        : "次の自分の手番から、ガイドが出ます。",
+    );
+  }
+});
+
+ui.drillStop.addEventListener("click", () => {
+  setDrillConfig({ on: false });
+  document.getElementById("dlg-drill").close();
+  drill.stop();
+  showTurnChecks();
+  render();
+  maybeAnalyze();
+});
 
 /** 進行中の検討を打ち切る。エンジンは1つなので、着手の前に必ず止める。 */
 function cancelAnalysis() {
@@ -764,10 +944,15 @@ function renderItemList() {
       groupInput.placeholder = "グループ";
       attachGroupCombo(groupInput);
 
+      const guideSelect = document.createElement("select");
+      guideSelect.setAttribute("aria-label", "盤上のガイド");
+      fillGuideSelect(guideSelect);
+      guideSelect.value = item.guide ?? "auto";
+
       const save = document.createElement("button");
       save.type = "button";
       save.textContent = "保存";
-      save.addEventListener("click", () => saveItemText(item, input.value, groupInput.value));
+      save.addEventListener("click", () => saveItemText(item, input.value, groupInput.value, guideSelect.value));
 
       const cancel = document.createElement("button");
       cancel.type = "button";
@@ -778,14 +963,14 @@ function renderItemList() {
       });
 
       input.addEventListener("keydown", (event) => {
-        if (event.key === "Enter") saveItemText(item, input.value, groupInput.value);
+        if (event.key === "Enter") saveItemText(item, input.value, groupInput.value, guideSelect.value);
         if (event.key === "Escape") {
           editingItem = null;
           renderItemList();
         }
       });
 
-      li.append(input, groupInput, save, cancel);
+      li.append(input, groupInput, guideSelect, save, cancel);
       ui.itemList.appendChild(li);
       return;
     }
@@ -838,8 +1023,14 @@ function renderItemList() {
   });
 }
 
-/** 登録した文章とグループを直す。文章は空にできない。 */
-function saveItemText(item, value, groupValue) {
+/** 盤上のガイドの選択肢を並べる。 */
+function fillGuideSelect(select) {
+  for (const [value, label] of GUIDE_TYPES) select.appendChild(new Option(label, value));
+}
+fillGuideSelect(ui.itemGuide);
+
+/** 登録した文章・グループ・盤上のガイドを直す。文章は空にできない。 */
+function saveItemText(item, value, groupValue, guide) {
   const text = String(value ?? "").trim();
   if (text === "") {
     setItemStatus("確認する内容を入れてください。");
@@ -849,6 +1040,8 @@ function saveItemText(item, value, groupValue) {
   const group = String(groupValue ?? "").trim();
   if (group) item.group = group;
   else delete item.group;
+  if (guide && guide !== "auto") item.guide = guide;
+  else delete item.guide;
   editingItem = null;
   const saved = persistItems();
   renderItemList();
@@ -1059,6 +1252,7 @@ function addItem() {
     enabled: true,
     priority: ui.itemPriority.value,
   };
+  if (ui.itemGuide.value !== "auto") item.guide = ui.itemGuide.value;
   // グループは任意。入っていれば、チェックを出すときにグループ単位でまとめる
   const group = ui.itemGroup.value.trim();
   if (group) item.group = group;
@@ -1069,6 +1263,7 @@ function addItem() {
   ui.itemText.value = "";
   ui.itemPiece.value = "";
   ui.itemGroup.value = "";
+  ui.itemGuide.value = "auto";
   closeGroupMenu();
   reportItems(`追加しました: ${text}`, saved);
 }
@@ -1548,7 +1743,7 @@ async function analyze() {
 }
 
 function maybeAnalyze() {
-  if (studyMode && phase !== "thinking" && phase !== "idle") analyze();
+  if (studyMode && phase !== "thinking" && phase !== "idle" && !drill.active) analyze();
 }
 
 // ---- 棋譜（kif）の読み込み ----
@@ -2052,6 +2247,7 @@ window.__app = {
   get checkItems() { return checkItems; },
   get lastMoveInfo() { return lastMoveInfo; },
   get settings() { return settings; },
+  get drillActive() { return drill.active; },
   get studyMode() { return studyMode; },
   get analysisSummary() { return ui.analysisSummary.textContent; },
   analyze,
@@ -2061,7 +2257,7 @@ window.__app = {
 
 
 // ---- 設定はボタンを押すとダイアログで開く ----
-for (const id of ["open-strength", "open-check", "open-kif"]) {
+for (const id of ["open-strength", "open-check", "open-kif"]) { // open-drill は openDrillDialog が開く
   const button = document.getElementById(id);
   const dialog = document.getElementById(id.replace("open-", "dlg-"));
   if (!button || !dialog) continue;

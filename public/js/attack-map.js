@@ -132,18 +132,36 @@ export function canMoveTo(position, fromColumn, fromRank, toColumn, toRank) {
 }
 
 /**
+ * 各マスに、どの駒が利いているかを調べる。
+ * @param {{board: (object|null)[], hands: object, turn: string}} position
+ * @returns {{w: number[][], b: number[][]}} マスごとの、利いている駒のマス（添字は boardIndex と同じ）
+ */
+export function attackSources(position) {
+  const empty = () => Array.from({ length: 81 }, () => []);
+  const sources = { w: empty(), b: empty() };
+  forEachAttack(position, (owner, from, to) => sources[owner][to].push(from));
+  return sources;
+}
+
+/**
  * 各マスの利き数を数える。
  * @param {{board: (object|null)[], hands: object, turn: string}} position
  * @returns {{w: Int16Array, b: Int16Array}} 添字は boardIndex と同じ
  */
 export function countAttacks(position) {
   const counts = { w: new Int16Array(81), b: new Int16Array(81) };
+  forEachAttack(position, (owner, from, to) => {
+    counts[owner][to] += 1;
+  });
+  return counts;
+}
 
+/** すべての利きを1つずつ visit(持ち主, 利かせている駒のマス, 利いているマス) に渡す。 */
+function forEachAttack(position, visit) {
   for (let index = 0; index < 81; index += 1) {
     const piece = position.board[index];
     if (!piece) continue;
 
-    const squares = counts[piece.owner];
     // 方向表は先手の向き（段番号が減る向きが前）で書いてあるので、
     // 後手のときは段の成分の符号を反転する。
     const forward = piece.owner === "w" ? 1 : -1;
@@ -190,9 +208,7 @@ export function countAttacks(position) {
       if (lastMover >= 0) limit = Math.min(lastMover + 1, endOfLine);
       else limit = endOfLine;
 
-      for (let k = 0; k <= limit; k += 1) squares[line[k]] += 1;
+      for (let k = 0; k <= limit; k += 1) visit(piece.owner, index, line[k]);
     }
   }
-
-  return counts;
 }

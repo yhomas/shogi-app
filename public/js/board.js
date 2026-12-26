@@ -32,7 +32,8 @@ function pieceGlyph(piece) {
  *   selected?: string|null,
  *   destinations?: string[],
  *   lastMove?: {from: number|null, to: number|null, mine: boolean}|null,
- * }} [options]
+ *   marks?: Map<number, {classes: string[], badge?: {text: string, tone: string}}>|null,
+ * }} [options] marks は鍛錬ガイドの印（マスに付けるクラスと、小さな札）
  */
 export function renderBoard(rootEl, position, options = {}) {
   const {
@@ -42,6 +43,7 @@ export function renderBoard(rootEl, position, options = {}) {
     selected = null,
     destinations = [],
     lastMove = null,
+    marks = null,
   } = options;
 
   const oppSide = mySide === "w" ? "b" : "w";
@@ -105,6 +107,17 @@ export function renderBoard(rootEl, position, options = {}) {
         }
         if (lastMove.to !== null && lastMove.to !== undefined && String(lastMove.to) === String(index)) {
           square.classList.add(`${prefix}-to`);
+        }
+      }
+
+      const mark = marks?.get(index);
+      if (mark) {
+        square.classList.add(...mark.classes);
+        if (mark.badge) {
+          const el = document.createElement("span");
+          el.className = `drill-badge ${mark.badge.tone}`;
+          el.textContent = mark.badge.text;
+          square.appendChild(el);
         }
       }
 

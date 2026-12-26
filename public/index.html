@@ -44,6 +44,19 @@
     <section class="hand" id="hand-mine"></section>
   </div>
 
+  <!-- 鍛錬ガイド。盤を見ながら押せるように、盤のすぐ下に置く -->
+  <section class="panel" id="drill-panel" hidden>
+    <h2>鍛錬ガイド <span class="aside" id="drill-progress"></span></h2>
+    <p id="drill-title"></p>
+    <p id="drill-question"></p>
+    <div id="drill-answer"></div>
+    <div id="drill-result" aria-live="polite"></div>
+    <div class="bar">
+      <button id="drill-next" type="button">次へ</button>
+      <button id="drill-skip" type="button">この手番は飛ばす</button>
+    </div>
+  </section>
+
   <div class="message" id="message"></div>
   <!-- 棋譜の局面を表示している間だけ出す（ダイアログを閉じて盤を見てからでも始められるように） -->
   <div class="bar" id="preview-bar" hidden>
@@ -61,6 +74,7 @@
   <div class="toolbar">
     <button id="open-strength" type="button">設定</button>
     <button id="open-check" type="button">思考チェック編集</button>
+    <button id="open-drill" type="button">鍛錬ガイド</button>
     <button id="open-kif" type="button">棋譜読込</button>
   </div>
 
@@ -156,6 +170,9 @@
       <label>グループ（任意）
         <input id="item-group" type="text" placeholder="例: 序盤" size="10" autocomplete="off">
       </label>
+      <label>盤上のガイド
+        <select id="item-guide"></select>
+      </label>
       <label>優先度
         <select id="item-priority">
           <option value="high">高</option>
@@ -167,6 +184,24 @@
     </div>
     <p class="hint" id="item-status"></p>
     <ul class="item-list" id="item-list"></ul>
+  </div>
+</dialog>
+<dialog id="dlg-drill">
+  <div class="dialog-head"><h2>鍛錬ガイド</h2><button type="button" class="dialog-close" data-close="dlg-drill">閉じる</button></div>
+  <div class="settings">
+    <p class="hint">自分の手番が来るたびに、思考チェックの項目を上から順に、盤に印を出しながら1つずつ確かめます。終わるまでは指せません（「この手番は飛ばす」で抜けられます）。</p>
+    <div class="bar">
+      <label>確かめる項目
+        <select id="drill-group"></select>
+      </label>
+    </div>
+    <p><label><input type="radio" name="drill-style" value="answer" checked> 自分で答えてから、答え合わせをする</label></p>
+    <p><label><input type="radio" name="drill-style" value="show"> 答えを見ながら確かめる（手順を覚えるとき）</label></p>
+    <div class="bar">
+      <button id="drill-start" type="button">ガイドを始める</button>
+      <button id="drill-stop" type="button">ガイドをやめる</button>
+    </div>
+    <p class="hint" id="drill-status"></p>
   </div>
 </dialog>
 <dialog id="dlg-result">

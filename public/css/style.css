@@ -678,3 +678,44 @@ button.hand-piece,
   align-content: center;
   gap: 2px;
 }
+
+
+/* ---- 鍛錬ガイド ---- */
+
+/* 盤の印。駒や利きの数字を隠さないよう、マスの内側の枠で示す */
+.sq.drill-near { outline: 2px dashed rgba(60, 90, 60, 0.75); outline-offset: -3px; }
+.sq.drill-mine { outline: 3px solid var(--mine); outline-offset: -3px; }
+.sq.drill-opp { outline: 3px solid var(--opp); outline-offset: -3px; }
+.sq.drill-focus { outline: 4px solid #1f7a2e; outline-offset: -4px; background: rgba(255, 255, 190, 0.75); }
+.sq.drill-picked { outline: 4px solid #d08a00; outline-offset: -4px; background: rgba(255, 220, 130, 0.75); }
+
+/* 利きの差（＋なら自分の勝ち） */
+.drill-badge {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  padding: 0 3px;
+  border-radius: 4px;
+  font-size: calc(var(--sq) * 0.26);
+  line-height: 1.3;
+  font-weight: 700;
+  color: #fff;
+  white-space: nowrap;
+  z-index: 2;
+}
+.drill-badge.win { background: #1f5fae; }
+.drill-badge.even { background: #6b6250; }
+.drill-badge.lose { background: #b01818; }
+#board.flipped .drill-badge { transform: translateX(-50%) rotate(180deg); }
+
+#drill-panel p { margin: 0 0 6px; font-size: 14px; }
+#drill-title { color: #5a3d10; font-weight: 700; }
+#drill-answer .bar { margin-bottom: 6px; }
+#drill-answer .counts { flex-wrap: nowrap; gap: 5px; }
+#drill-answer .counts button { flex: 1 1 0; min-width: 0; padding: 0; }
+#drill-answer .label { flex: 0 0 auto; }
+#drill-answer button { min-width: 40px; padding-left: 6px; padding-right: 6px; }
+#drill-answer button.chosen { background: #f3cf7a; border-color: #a06a00; }
+#drill-result .ok { color: #1f6a2e; font-weight: 700; }
+#drill-result .ng { color: #a01010; font-weight: 700; }
