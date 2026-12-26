@@ -30,14 +30,22 @@ npm test        # node --test
 
 ## 配信
 
-Firebase Hosting。プロジェクトIDは `.firebaserc` に入れる。
+Firebase Hosting（無料の Spark プランで足りる）。Node.js 22 以上が要る。
+
+1. https://console.firebase.google.com/ でプロジェクトを作り、プロジェクトIDを控える（Google アナリティクスは不要）
+2. このフォルダで次を実行する（`<project-id>` は控えたIDに置き換える）
 
 ```bash
-npx firebase-tools login                       # ブラウザでの認証が必要
-npx firebase-tools projects:create <project-id>
-npx firebase-tools deploy --only hosting
-tools/check-headers.sh https://<project-id>.web.app/index.html
+npx firebase-tools@latest login   # ブラウザでの認証が必要
+npx firebase-tools@latest use --alias default <project-id>   # .firebaserc に記録される（初回だけ）
+npx firebase-tools@latest deploy --only hosting
+tools/check-headers.sh https://<project-id>.web.app/
 ```
+
+更新するときは `deploy` だけを実行する。`firebase.json` で、エンジンに要る COOP/COEP ヘッダーと、
+毎回更新の有無を確かめる `Cache-Control: no-cache` を付けている（古いファイルと新しいファイルが混ざらないように）。
+
+配信すると、URL を知っている人は誰でも開ける。設定・思考チェック・対局は各端末のブラウザに保存され、外には送らない。
 
 ## 同梱しているエンジン
 
