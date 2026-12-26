@@ -51,7 +51,7 @@ export function defaultStrengthSettings(nav = {}) {
 }
 
 /** 読み込んだ値を、扱える範囲に収める。 */
-function normalize(raw, fallback) {
+export function normalizeStrengthSettings(raw, fallback) {
   const settings = raw && typeof raw === "object" ? raw : {};
   return {
     mode: settings.mode === "elo" ? "elo" : "depth",
@@ -75,19 +75,21 @@ export function loadStrengthSettings(storage = globalThis.localStorage, nav = gl
   try {
     const raw = storage.getItem(STORAGE_KEY);
     if (!raw) return fallback;
-    return normalize(JSON.parse(raw), fallback);
+    return normalizeStrengthSettings(JSON.parse(raw), fallback);
   } catch (error) {
     return fallback;
   }
 }
 
-/** 設定を保存する。保存できなくても例外を投げない。 */
+/** 設定を保存する。保存できたら true。保存できなくても例外を投げない。 */
 export function saveStrengthSettings(settings, storage = globalThis.localStorage) {
-  if (!storage || typeof storage.setItem !== "function") return;
+  if (!storage || typeof storage.setItem !== "function") return false;
   try {
-    storage.setItem(STORAGE_KEY, JSON.stringify(normalize(settings, defaultStrengthSettings({}))));
+    storage.setItem(STORAGE_KEY, JSON.stringify(normalizeStrengthSettings(settings, defaultStrengthSettings({}))));
+    return true;
   } catch (error) {
     // 容量超過など。保存できなくても対局は続けられる。
+    return false;
   }
 }
 

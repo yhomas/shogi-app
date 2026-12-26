@@ -71,3 +71,14 @@ test("棋譜の読み込みに組み込まれている（0手の途中図でも�
   const count = board.filter((piece) => piece).length;
   assert.ok(count > 0 && count < 40, `平手でも空でもない（駒数 ${count}）`);
 });
+
+test("持ち駒の十一枚以上を読む", () => {
+  assert.equal(parseHands("先手の持駒：歩十").P, 10);
+  assert.equal(parseHands("先手の持駒：歩十二").P, 12);
+  assert.equal(parseHands("先手の持駒：歩十八").P, 18);
+});
+
+test("「後手番」の行があれば、後手から始める", () => {
+  assert.equal(parseKifPosition(KIF).turn, "w");
+  assert.equal(parseKifPosition(KIF.replace("先手：プレイヤー", "後手番\n先手：プレイヤー")).turn, "b");
+});

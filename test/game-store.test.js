@@ -135,3 +135,11 @@ test("続きが無いときは、復元を知らせない", () => {
   // 進みが無いゲームでは、知らせない判定になる
   assert.equal(hasProgress({ plyCount: 0, history: [], redoStack: [] }), false);
 });
+
+test("終局の知らせも保存して戻す", () => {
+  const storage = fakeStorage();
+  saveGame(storage, { ...sampleState(), ended: "あなたが投了しました。" });
+  assert.equal(loadGame(storage).ended, "あなたが投了しました。");
+  saveGame(storage, sampleState());
+  assert.equal(loadGame(storage).ended, null);
+});

@@ -93,3 +93,20 @@ test("終局の表記を仕様の一覧どおりに読む（仕様4.3.6）", () 
   assert.equal(parseKif("   1 ７六歩(77)\n   2 切れ負け\n").result, "切れ負け");
   assert.equal(parseKif("   1 ７六歩(77)\n   2 宣言勝ち\n").result, "宣言勝ち");
 });
+
+test("成っている駒の移動には + を付けない", () => {
+  const r = parseKif("1 ７六歩(77)\n2 ３四歩(33)\n3 ２二角成(88)\n4 ５二金(61)\n5 １一馬(22)\n");
+  assert.deepEqual(r.moves, ["c3c4", "g7g6", "b2h8+", "d9e8", "h8i9"]);
+});
+
+test("その手で成った駒を「馬」と書く棋譜は、成りとして読む", () => {
+  const r = parseKif("1 ７六歩(77)\n2 ３四歩(33)\n3 ２二馬(88)\n");
+  assert.equal(r.moves[2], "b2h8+");
+});
+
+test("棋戦名や対局者名に終局の言葉が入っていても、指し手を読む", () => {
+  const r = parseKif("棋戦：中断局の研究\n先手：詰み太郎\n1 ７六歩(77)\n2 投了\n");
+  assert.deepEqual(r.moves, ["c3c4"]);
+  assert.equal(r.result, "投了");
+  assert.equal(parseKif("1 ７六歩(77)\nまで1手で中断\n").result, "中断");
+});

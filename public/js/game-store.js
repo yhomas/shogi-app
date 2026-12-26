@@ -55,6 +55,7 @@ export function saveGame(storage, state, now = new Date()) {
     lastMoveInfo: state?.lastMoveInfo ?? null,
     history,
     redoStack,
+    ended: typeof state?.ended === "string" ? state.ended : null, // 終局の知らせ（対局中は null）
   };
   try {
     storage.setItem(GAME_KEY, JSON.stringify(data));
@@ -85,6 +86,7 @@ export function loadGame(storage) {
     lastMoveInfo: data.lastMoveInfo ?? null,
     history: validSnapshots(data.history).slice(-HISTORY_LIMIT),
     redoStack: validSnapshots(data.redoStack).slice(-HISTORY_LIMIT),
+    ended: typeof data.ended === "string" && data.ended !== "" ? data.ended : null,
     savedAt: typeof data.savedAt === "string" ? data.savedAt : null,
   };
 }
@@ -92,5 +94,5 @@ export function loadGame(storage) {
 /** 続きがあるかどうか（復元したことを知らせるかどうかの判断に使う）。 */
 export function hasProgress(game) {
   if (!game) return false;
-  return game.plyCount > 0 || game.history.length > 0 || game.redoStack.length > 0;
+  return Boolean(game.ended) || game.plyCount > 0 || game.history.length > 0 || game.redoStack.length > 0;
 }

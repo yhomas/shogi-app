@@ -45,6 +45,11 @@
   </div>
 
   <div class="message" id="message"></div>
+  <!-- 棋譜の局面を表示している間だけ出す（ダイアログを閉じて盤を見てからでも始められるように） -->
+  <div class="bar" id="preview-bar" hidden>
+    <button id="preview-start" type="button">この局面から対局</button>
+    <button id="preview-back" type="button">対局に戻る</button>
+  </div>
 
   <section class="panel" id="analysis-panel" hidden>
     <h2>検討 <span class="aside" id="analysis-note"></span></h2>
@@ -184,7 +189,7 @@
   <div class="dialog-head"><h2>棋譜を読み込む</h2><button type="button" class="dialog-close" data-close="dlg-kif">閉じる</button></div>
   <div class="bar kif">
     <label for="kif-file">棋譜（kif）を読む</label>
-    <input id="kif-file" type="file" accept=".kif,.txt,text/plain">
+    <input id="kif-file" type="file" accept=".kif,.kifu,.txt,text/plain">
     <button id="kif-clipboard" type="button">クリップボードから読み込む</button>
     <label for="kif-upto">開始手数 <output id="kif-upto-label">0</output></label>
     <input id="kif-upto" type="range" min="0" max="0" value="0" step="1">

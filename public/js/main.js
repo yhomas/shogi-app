@@ -20,8 +20,9 @@ import { shogiMoveText, shogiPvText } from "./move-text.js";
 import { createEngine, guardCrossOriginIsolation } from "./usi-engine.js";
 import { applyMove, destinationsFrom, enumerateLegalMoves, replayMoves, resolveMove } from "./moves.js";
 import { parseKif } from "./kif-parser.js";
+import { decodeKif } from "./kif-text.js";
 import { evaluate, loadItems, saveItems } from "./checklist.js";
-import { loadStrengthSettings, saveStrengthSettings } from "./settings.js";
+import { loadStrengthSettings, normalizeStrengthSettings, saveStrengthSettings } from "./settings.js";
 import { applyTransferText, toTransferText, transferFileName } from "./transfer.js";
 import { hasProgress, loadGame, saveGame } from "./game-store.js";
 
@@ -45,7 +46,6 @@ const ui = {
   depth: document.getElementById("depth"),
   handMine: document.getElementById("hand-mine"),
   handOpp: document.getElementById("hand-opp"),
-  newGame: document.getElementById("new-game"),
   undo: document.getElementById("undo"),
   redo: document.getElementById("redo"),
   mode: document.getElementById("attack-mode"),
@@ -56,6 +56,9 @@ const ui = {
   kifUpto: document.getElementById("kif-upto"),
   kifUptoLabel: document.getElementById("kif-upto-label"),
   kifApply: document.getElementById("kif-apply"),
+  previewBar: document.getElementById("preview-bar"),
+  previewStart: document.getElementById("preview-start"),
+  previewBack: document.getElementById("preview-back"),
   kifStatus: document.getElementById("kif-status"),
   kifClipboard: document.getElementById("kif-clipboard"),
   kifPasteWrap: document.getElementById("kif-paste-wrap"),
@@ -115,6 +118,12 @@ let plyCount = 0;
 let settings = null;
 let studyMode = false;
 let analysisToken = 0;
+let ended = null; // 終局の知らせ（対局中は null）。保存して、読み直しても終局のままにする
+// 対局の流れの番号。指す・戻す・投了・新対局などで進める。
+// エンジンの返事を待っている間に番号が進んでいたら、その返事はもう今の局面のものではないので捨てる。
+let gameToken = 0;
+// 棋譜の局面を表示している間、元の対局をここに控えておく（表示していなければ null）
+let previewBackup = null;
 
 const opponentOf = (side) => (side === "w" ? "b" : "w");
 const sideName = (side) => (side === "w" ? "先手" : "後手");
@@ -172,9 +181,10 @@ function clearNotice() {
 /** 手番の様子。画面の上に手番の行を置かなくなったので、ここに出す。 */
 function stateMessage() {
   const side = sideName(position.turn);
+  if (previewBackup) return `棋譜の${plyCount}手目を表示しています（対局はまだ始まっていません）`;
   if (phase === "thinking") return `${side}　AIが考えています…`;
   if (phase === "human") {
-    return position.turn === mySide ? `${side}　あなたの手番です` : `${side}　AIの手番です`;
+    return position.turn === mySide ? `${side}　あなたの手番です` : `${side}　AIの手番です（「待った」か「進む」で移動できます）`;
   }
   if (phase === "over") return "終局";
   return "準備中";
@@ -237,6 +247,8 @@ function render() {
   syncControlStates();
   renderMessage();
   updateAnalysisPanelState();
+  syncResignButton();
+  ui.previewBar.hidden = previewBackup === null;
   syncBoardFlip(); // 自分の側に合わせて盤を反転（読み込み直したときもここでそろう）
   scheduleSaveGame(); // 盤面が変わったので、続きを復元できるように保存しておく
 }
@@ -244,7 +256,7 @@ function render() {
 /** 戻る・進むを押せるかどうかを整える（画面の上に手番の文字は出さない）。 */
 function syncControlStates() {
   ui.undo.disabled = history.length === 0 || phase === "thinking" || phase === "idle";
-  ui.redo.disabled = redoStack.length === 0 || phase === "thinking";
+  ui.redo.disabled = redoStack.length === 0 || phase === "thinking" || phase === "idle";
 }
 
 function renderHands() {
@@ -730,7 +742,7 @@ function renderItemList() {
     enabled.checked = item.enabled !== false;
     enabled.addEventListener("change", () => {
       item.enabled = enabled.checked;
-      persistItems();
+      reportItems(enabled.checked ? "有効にしました。" : "無効にしました。", persistItems());
     });
     enabledLabel.append(enabled, document.createTextNode(" 有効"));
     li.appendChild(enabledLabel);
@@ -816,8 +828,9 @@ function renderItemList() {
     remove.addEventListener("click", () => {
       if (editingItem === item) editingItem = null;
       checkItems = checkItems.filter((entry) => entry !== item);
-      persistItems();
+      const saved = persistItems();
       renderItemList();
+      reportItems("削除しました。", saved);
     });
 
     li.append(text, edit, up, down, remove);
@@ -837,9 +850,9 @@ function saveItemText(item, value, groupValue) {
   if (group) item.group = group;
   else delete item.group;
   editingItem = null;
-  persistItems();
+  const saved = persistItems();
   renderItemList();
-  setItemStatus("直しました。");
+  reportItems("直しました。", saved);
 }
 
 /** 一覧の並びを1つ動かす。この並び順が、チェックを出すときの順になる。 */
@@ -848,9 +861,9 @@ function moveItem(index, delta) {
   if (to < 0 || to >= checkItems.length) return;
   const [item] = checkItems.splice(index, 1);
   checkItems.splice(to, 0, item);
-  persistItems();
+  const saved = persistItems();
   renderItemList();
-  setItemStatus("並び順を変えました。");
+  reportItems("並び順を変えました。", saved);
 }
 
 function conditionLabel(condition) {
@@ -866,9 +879,15 @@ function conditionLabel(condition) {
 }
 
 function persistItems() {
-  saveItems(checkItems);
+  const saved = saveItems(checkItems);
   // 追加・編集・並び替え・有効/無効・削除を、いま出ているチェックにもすぐ反映する
   showTurnChecks();
+  return saved;
+}
+
+/** 項目を変えた結果を知らせる。端末に残せなかったときは、そのことも伝える。 */
+function reportItems(text, saved) {
+  setItemStatus(saved ? text : `${text}（この端末に保存できませんでした。閉じると消えます）`);
 }
 
 const PIECE_LABELS = {
@@ -1044,14 +1063,14 @@ function addItem() {
   const group = ui.itemGroup.value.trim();
   if (group) item.group = group;
   checkItems.push(item);
-  persistItems();
+  const saved = persistItems();
   renderItemList();
 
   ui.itemText.value = "";
   ui.itemPiece.value = "";
   ui.itemGroup.value = "";
   closeGroupMenu();
-  setItemStatus(`追加しました: ${text}`);
+  reportItems(`追加しました: ${text}`, saved);
 }
 
 /**
@@ -1075,11 +1094,35 @@ function needEngine() {
 async function refreshLegalMoves() {
   // 合法手の取得（perft）もエンジンを使う。読みが走ったままだと結果が混ざるので、先に止めて待つ
   await stopRunningSearch();
-  legalMoves = await enumerateLegalMoves(engine, position);
+  const target = position;
+  const moves = await withPerft(() => enumerateLegalMoves(engine, target));
+  // 待っている間に局面が変わっていたら、別の局面の合法手になるので使わない
+  if (position === target) legalMoves = moves;
+}
+
+// 合法手の数え上げ（perft）は1つずつ順番に行う。重なると、互いの局面の手が混ざる。
+let perftChain = Promise.resolve();
+
+function withPerft(run) {
+  const result = perftChain.then(run);
+  perftChain = result.catch(() => {});
+  return result;
+}
+
+/** 終局にする。知らせは盤の下とダイアログの両方に出す。 */
+function endGame(text) {
+  phase = "over";
+  ended = text;
+  closeCheckPanel();
+  clearSelection();
+  setMessage(text);
+  showResult(text);
+  render();
 }
 
 async function commitMove(move) {
   clearNotice(); // 盤を触ったら、一時的な知らせ（復元しました など）は消す
+  const token = (gameToken += 1);
   const info = moveInfoFrom(move, position);
   redoStack = []; // 新しく指したら、進める先は消える
   history.push({ position, legalMoves, lastMoveInfo, plyCount });
@@ -1088,15 +1131,19 @@ async function commitMove(move) {
   plyCount += 1;
   closeCheckPanel();
   clearSelection();
+  // 指したら相手の番。合法手を調べている間に「待った」などが割り込まないよう、すぐに切り替える
+  phase = "thinking";
+  render();
   try {
     await refreshLegalMoves();
   } catch (error) {
+    if (token !== gameToken) return;
     phase = "over";
     setMessage(`合法手の取得で問題が起きました: ${error.message}`);
     render();
     return;
   }
-  render();
+  if (token !== gameToken) return; // 待っている間に、投了や新対局があった
   afterMove();
 }
 
@@ -1116,16 +1163,13 @@ function afterMove() {
 }
 
 function finishWithMate() {
-  phase = "over";
-  closeCheckPanel();
-  const text = position.turn === mySide ? "詰みました。あなたの負けです。" : "詰みました。あなたの勝ちです。";
-  setMessage(text);
-  showResult(text); // 盤の下の文字だけでなく、ダイアログでも知らせる
-  render();
+  endGame(position.turn === mySide ? "詰みました。あなたの負けです。" : "詰みました。あなたの勝ちです。");
 }
 
 async function runEngineTurn() {
   if (!needEngine()) return;
+  const token = (gameToken += 1);
+  analysisToken += 1; // 始まりかけの検討があれば、AIの読みと重ならないように取り消す
   phase = "thinking";
   render();
   // 前の局面の候補手は、盤と合わせられないので消す（自分の手番に戻ったら出し直す）
@@ -1133,14 +1177,15 @@ async function runEngineTurn() {
   try {
     // 検討の読みが残っていたら、止めて終わるのを待ってからAIに読ませる
     await stopRunningSearch();
+    if (token !== gameToken) return;
     applyStrengthSettings();
     engine.setPositionSfen(boardToSfen(position));
     const bestmove = await runSearch(() => searchBestMove());
+    // 考えている間に投了や新対局があったら、この手は今の局面のものではない
+    if (token !== gameToken) return;
     // 合法手が無い局面ではエンジンは「(none)」を返す（実測で確認）
     if (!bestmove || bestmove === "(none)") {
-      phase = "over";
-      setMessage("AIに指せる手がありません。あなたの勝ちです。");
-      render();
+      endGame("AIに指せる手がありません。あなたの勝ちです。");
       return;
     }
     const before = position;
@@ -1151,12 +1196,10 @@ async function runEngineTurn() {
     position = applyMove(before, bestmove);
     plyCount += 1;
     await refreshLegalMoves();
-    phase = position.turn === mySide ? "human" : "thinking";
-    render();
-    if (phase === "human") showTurnChecks(); // 自分の手番になった
-    if (legalMoves.length === 0) finishWithMate();
-    else maybeAnalyze();
+    if (token !== gameToken) return;
+    afterMove();
   } catch (error) {
+    if (token !== gameToken) return;
     phase = "over";
     setMessage(`エンジンで問題が起きました: ${error.message}`);
     render();
@@ -1167,6 +1210,8 @@ ui.redo.addEventListener("click", redo);
 
 function undo() {
   if (history.length === 0) return;
+  gameToken += 1;
+  ended = null;
   // いま見ている局面を控えておく（「進む」で戻ってくる先）
   redoStack.unshift({ position, legalMoves, lastMoveInfo, plyCount });
   // 1回で1手だけ戻す（進むと対になる）
@@ -1193,6 +1238,7 @@ function undo() {
  */
 function redo() {
   if (redoStack.length === 0) return;
+  gameToken += 1;
   // 進む前の局面を控えておく（「待った」で戻ってくる先。指したときの履歴と同じ形）
   history.push({ position, legalMoves, lastMoveInfo, plyCount });
   const snapshot = redoStack.shift();
@@ -1205,6 +1251,10 @@ function redo() {
   setMessage("");
   // 進める先が残っている間は、AIに指させない（過去の手をなぞるだけ）
   const atLiveEnd = redoStack.length === 0;
+  if (atLiveEnd && legalMoves.length === 0) {
+    finishWithMate(); // 詰みの局面まで進めた
+    return;
+  }
   phase = atLiveEnd && position.turn !== mySide ? "thinking" : "human";
   render();
   if (phase === "human") showTurnChecks();
@@ -1214,6 +1264,10 @@ function redo() {
 
 async function newGame() {
   if (!needEngine()) return;
+  const token = (gameToken += 1);
+  ended = null;
+  previewBackup = null;
+  phase = "thinking"; // 合法手がそろうまでは触れない
   position = createInitialPosition();
   history = [];
   redoStack = [];
@@ -1224,13 +1278,8 @@ async function newGame() {
   clearAnalysis(); // 前の対局の検討を残さない
   setMessage("");
   await refreshLegalMoves();
-  if (position.turn === mySide) {
-    phase = "human";
-    render();
-    showTurnChecks();
-  } else {
-    runEngineTurn();
-  }
+  if (token !== gameToken) return;
+  afterMove();
 }
 
 ui.board.addEventListener("click", (event) => {
@@ -1249,17 +1298,21 @@ function setSettingsStatus(text) {
   ui.settingsStatus.textContent = text;
 }
 
-/** 画面の入力から設定を読む。 */
+/** 画面の入力から設定を読む。空の欄は今の設定のまま、範囲の外の値は範囲に収める。 */
 function readSettings() {
-  return {
-    mode: ui.modeElo.checked ? "elo" : "depth",
-    depth: Number(ui.depth.value),
-    skill: Number(ui.skill.value),
-    elo: Number(ui.elo.value),
-    threads: Number(ui.threads.value),
-    hashMb: Number(ui.hashMb.value),
-    multiPv: Number(ui.multiPv.value),
-  };
+  const number = (input, current) => (input.value.trim() === "" ? current : Number(input.value));
+  return normalizeStrengthSettings(
+    {
+      mode: ui.modeElo.checked ? "elo" : "depth",
+      depth: number(ui.depth, settings.depth),
+      skill: number(ui.skill, settings.skill),
+      elo: number(ui.elo, settings.elo),
+      threads: number(ui.threads, settings.threads),
+      hashMb: number(ui.hashMb, settings.hashMb),
+      multiPv: number(ui.multiPv, settings.multiPv),
+    },
+    settings,
+  );
 }
 
 /** 設定の入力欄を、保存されている設定の状態にする（保存していない編集は捨てる）。 */
@@ -1317,7 +1370,10 @@ let runningSearch = null; // { unsubscribe: Function, pending: Promise }
  */
 async function stopRunningSearch() {
   const running = runningSearch;
-  if (!running) return;
+  if (!running) {
+    await perftChain; // 合法手の数え上げが残っていれば、終わるのを待つ
+    return;
+  }
   runningSearch = null;
   running.unsubscribe(); // 前の読みの info 行はもう受け取らない
   try {
@@ -1330,6 +1386,7 @@ async function stopRunningSearch() {
   } catch (error) {
     // 失敗しても、次の読みは始める
   }
+  await perftChain;
 }
 
 /**
@@ -1504,18 +1561,6 @@ function updateKifLabel() {
   ui.kifUptoLabel.textContent = `${ui.kifUpto.value}手目`;
 }
 
-/** 指定した手数まで再生した局面を返す（合法手かどうかも見る）。 */
-function kifPositionAt(upto) {
-  return replayMoves(engine, parsedKif.startPosition, parsedKif.moves, upto);
-}
-
-/** 既定は「再現した局面の手番側を自分が指す」。 */
-async function syncDefaultSide() {
-  if (!parsedKif || !engine) return;
-  const replayed = await kifPositionAt(Number(ui.kifUpto.value));
-  if (replayed.invalidAtIndex === -1) ui.mySide.value = replayed.position.turn;
-}
-
 function loadKif(text) {
   parsedKif = parseKif(text);
   ui.kifUpto.max = String(parsedKif.moves.length);
@@ -1532,60 +1577,107 @@ function loadKif(text) {
   }
   setKifStatus(parts.join("／"));
   // 読み込んだら、その局面をすぐ盤面に出す（対局はまだ始めない）
-  queuePreview();
+  previewKif(true);
 }
 
 /**
  * 読み込んだ棋譜の局面を、いまの開始手数で盤面に出す。対局はまだ始めない。
  *
- * 対局前なので phase は "idle" のまま（盤面は触れない）。
+ * 対局前なので phase は "idle"（盤面は触れない）。元の対局は控えておき、「対局に戻る」で戻せる。
  * 「この局面から対局」を押すと、この局面から対局が始まる。
+ * @param {boolean} [followTurn] 「自分が指す側」を、その局面の手番の側に合わせ直すか
  */
-async function previewKif() {
-  if (!parsedKif || phase === "thinking") return;
+function previewKif(followTurn = false) {
+  if (!parsedKif) return;
+  if (!engine) {
+    setKifStatus("エンジンを読み込んでいます。少し待ってから、もう一度読み込んでください。");
+    return;
+  }
   const upto = Number(ui.kifUpto.value);
   const total = parsedKif.moves.length;
-  mySide = ui.mySide.value === "b" ? "b" : "w";
 
+  // 表示だけなので、エンジンを使わず純粋に並べ直す（速く、ぶれない）
+  let replayed = parsedKif.startPosition;
   try {
-    // 表示だけなので、エンジンを使わず純粋に並べ直す（速く、ぶれない）
-    let replayed = parsedKif.startPosition;
     for (let i = 0; i < upto; i += 1) replayed = applyMove(replayed, parsedKif.moves[i]);
-    position = replayed;
-    history = [];
-    lastMoveInfo = null;
-    plyCount = upto;
-    clearSelection();
-    closeCheckPanel();
-    phase = "idle"; // 対局前（盤面は触れない）
-    render();
-
-    const parts = [`${upto}手目（全${total}手）の局面を表示しています`];
-    if (parsedKif.errors.length > 0) parts.push(`読めない行が${parsedKif.errors.length}件`);
-    parts.push("「この局面から対局」でこの局面から始めます");
-    setKifStatus(parts.join("／"));
   } catch (error) {
     setKifStatus("局面を再現できませんでした。");
+    return;
   }
+
+  if (!previewBackup) {
+    saveGameNow(); // 表示している間は保存しないので、ここまでの対局を残しておく
+    previewBackup = { ...gameSnapshot(), phase };
+  }
+  gameToken += 1; // AIが考えていたら、その手は使わない
+  cancelAnalysis();
+  clearAnalysis();
+
+  if (followTurn) ui.mySide.value = replayed.turn;
+  mySide = ui.mySide.value === "b" ? "b" : "w";
+  position = replayed;
+  legalMoves = [];
+  history = [];
+  redoStack = [];
+  lastMoveInfo = null;
+  plyCount = upto;
+  clearSelection();
+  closeCheckPanel();
+  phase = "idle"; // 対局前（盤面は触れない）
+  setMessage("");
+  render();
+
+  const parts = [`${upto}手目（全${total}手）の局面を表示しています`];
+  if (parsedKif.errors.length > 0) {
+    const first = parsedKif.errors[0];
+    parts.push(`読めない行が${parsedKif.errors.length}件（${first.line}行目: ${first.reason}）`);
+  }
+  if (parsedKif.result) parts.push(`終局: ${parsedKif.result}`);
+  parts.push("「この局面から対局」でこの局面から始めます");
+  setKifStatus(parts.join("／"));
 }
 
-// 開始手数や「自分が指す側」を変えたら、表示中の局面もその場で変える。
-// エンジンへの再現要求が重ならないよう、1つずつ順番に実行する。
-let previewChain = Promise.resolve();
-
-function queuePreview() {
-  previewChain = previewChain.then(() => previewKif()).catch(() => {});
-  return previewChain;
+/** 棋譜の表示をやめて、控えておいた対局に戻る。 */
+async function leavePreview() {
+  if (!previewBackup) return;
+  const game = previewBackup;
+  previewBackup = null;
+  const token = (gameToken += 1);
+  ({ mySide, plyCount, position, legalMoves, lastMoveInfo, history, redoStack, ended } = game);
+  ui.mySide.value = mySide;
+  phase = "thinking"; // 合法手がそろうまでは触れない
+  setMessage("");
+  render();
+  if (game.phase === "over") {
+    phase = "over";
+    setMessage(ended ?? "");
+    render();
+    return;
+  }
+  await refreshLegalMoves();
+  if (token !== gameToken) return;
+  resumeGame();
 }
 
-ui.kifUpto.addEventListener("change", queuePreview);
-ui.mySide.addEventListener("change", queuePreview);
+/** 控えや保存から戻した対局を、続きから動かす。 */
+function resumeGame() {
+  // 「待った」で戻している途中なら、AIに指させない（「進む」の先を残す）
+  if (position.turn !== mySide && redoStack.length > 0 && legalMoves.length > 0) {
+    phase = "human";
+    render();
+    maybeAnalyze();
+    return;
+  }
+  afterMove();
+}
 
 /** 2手先までのノード数。局面が本当に読めているかの確認に使う。 */
 async function perftNodes(target, depth = 2) {
   try {
-    engine.setPositionSfen(boardToSfen(target));
-    return await engine.goPerft(depth);
+    return await withPerft(() => {
+      engine.setPositionSfen(boardToSfen(target));
+      return engine.goPerft(depth);
+    });
   } catch (error) {
     return null;
   }
@@ -1596,11 +1688,20 @@ async function startFromKif() {
     setKifStatus("先に棋譜ファイルを選んでください。");
     return;
   }
-  if (phase === "thinking") return;
   if (!needEngine()) return;
+  if (parsedKif.startUnknown) {
+    setKifStatus(`${parsedKif.errors[0].reason}。別の局面で始めないよう、ここで中止します。`);
+    return;
+  }
 
+  // 先に盤面へ出しておく（元の対局を控え、AIの読みも止まる）
+  previewKif();
+  const token = (gameToken += 1);
+  await stopRunningSearch();
   const upto = Number(ui.kifUpto.value);
-  const replayed = await kifPositionAt(upto);
+  const kif = parsedKif;
+  const replayed = await withPerft(() => replayMoves(engine, kif.startPosition, kif.moves, upto));
+  if (token !== gameToken) return; // 待っている間に、手数を変えたり対局に戻ったりした
   if (replayed.invalidAtIndex !== -1) {
     setKifStatus(
       `${replayed.invalidAtIndex + 1}手目（${replayed.move}）がその局面の合法手にありません。棋譜を確認してください。`,
@@ -1610,6 +1711,7 @@ async function startFromKif() {
 
   // 局面が読めているかを確かめる。0 や取れない場合は始めない。
   const nodes = await perftNodes(replayed.position);
+  if (token !== gameToken) return;
   if (nodes === null || nodes === 0) {
     setKifStatus(
       "この局面の2手先までのノード数が取れませんでした。別の局面で始めないよう、ここで中止します。",
@@ -1617,16 +1719,21 @@ async function startFromKif() {
     return;
   }
 
+  previewBackup = null;
+  ended = null;
+  phase = "thinking"; // 合法手がそろうまでは触れない
   position = replayed.position;
   history = [];
+  redoStack = [];
   plyCount = upto;
-  lastMoveInfo = upto > 0 ? moveInfoFrom(parsedKif.moves[upto - 1], replayed.previousPosition) : null;
+  lastMoveInfo = upto > 0 ? moveInfoFrom(kif.moves[upto - 1], replayed.previousPosition) : null;
   clearSelection();
   closeCheckPanel();
   clearAnalysis(); // 前の局面の検討を残さない
   mySide = ui.mySide.value;
   setMessage("");
   await refreshLegalMoves();
+  if (token !== gameToken) return;
 
   const sideText = mySide === "w" ? "先手" : "後手";
   setKifStatus(
@@ -1637,49 +1744,50 @@ async function startFromKif() {
   // （棋譜が読めなかったときは理由を #kif-status に出しているので、開いたままにする）
   document.getElementById("dlg-kif")?.close();
 
-  if (position.turn === mySide) {
-    phase = legalMoves.length === 0 ? "over" : "human";
-    render();
-    if (phase === "over") finishWithMate();
-    else showTurnChecks();
-  } else {
-    runEngineTurn();
-  }
+  afterMove();
 }
 
 ui.mode.addEventListener("change", render);
-ui.newGame.addEventListener("click", () => {
-  if (phase === "thinking") return;
-  newGame();
-});
 ui.undo.addEventListener("click", undo);
 
 ui.kifFile.addEventListener("change", async () => {
   const file = ui.kifFile.files?.[0];
   if (!file) return;
   try {
-    loadKif(await file.text());
-    await syncDefaultSide();
+    loadKif(decodeKif(await file.arrayBuffer()));
   } catch (error) {
     setKifStatus(`棋譜を読めませんでした: ${error.message}`);
   }
 });
 
 ui.kifUpto.addEventListener("input", updateKifLabel);
-ui.kifUpto.addEventListener("change", () => {
-  syncDefaultSide();
-});
+ui.kifUpto.addEventListener("change", () => previewKif(true));
 
 ui.mySide.addEventListener("change", () => {
-  if (phase === "thinking") return;
-  // 対局中でも自分の側を切り替えられるようにする
+  // 棋譜を読み込んでいるときは、これから始める対局の側。表示の向きだけ変える
+  if (parsedKif) {
+    previewKif();
+    return;
+  }
+  if (phase !== "human") {
+    ui.mySide.value = mySide; // いまは替えられないので、表示を戻す
+    return;
+  }
+  // 棋譜が無ければ、いまの対局の側を切り替える
   mySide = ui.mySide.value;
-  render();
-  if (position.turn === mySide && phase !== "over") showTurnChecks();
-  else if (position.turn !== mySide && phase !== "over") runEngineTurn();
+  clearSelection();
+  closeCheckPanel();
+  afterMove();
 });
 
 ui.kifApply.addEventListener("click", startFromKif);
+ui.previewStart.addEventListener("click", async () => {
+  await startFromKif();
+  // 始められなかったときは、理由をダイアログに出しているので開く
+  const dialog = document.getElementById("dlg-kif");
+  if (previewBackup && dialog && !dialog.open) dialog.showModal();
+});
+ui.previewBack.addEventListener("click", leavePreview);
 
 ui.checkClose.addEventListener("click", () => {
   closeCheckPanel();
@@ -1704,23 +1812,26 @@ function loadStudyMode() {
 function saveStudyMode() {
   try {
     localStorage.setItem(STUDY_MODE_KEY, studyMode ? "1" : "0");
+    return true;
   } catch (error) {
-    // 保存できなくても続ける
+    return false; // 保存できなくても続ける
   }
 }
 
 ui.settingsSave.addEventListener("click", () => {
   // 画面で直した内容は、このボタンを押したときにまとめて反映する
   settings = readSettings();
-  saveStrengthSettings(settings);
+  const saved = saveStrengthSettings(settings);
   studyMode = ui.playMode.value === "study";
-  saveStudyMode();
+  const savedMode = saveStudyMode();
   writeSettings();
-  setSettingsStatus("設定を保存しました。");
-  applyStrengthSettings();
+  setSettingsStatus(
+    saved && savedMode ? "設定を保存しました。" : "この端末に保存できませんでした（閉じるまでは有効です）。",
+  );
+  // エンジンへは、次に読ませるときに送る（読んでいる最中には変えない）
   if (studyMode) {
     maybeAnalyze();
-  } else {
+  } else if (phase !== "thinking") {
     // 練習モードにしたら、走っている検討の読みは止める
     stopRunningSearch();
   }
@@ -1766,7 +1877,7 @@ function importSettings(text) {
 
 /** 読み込む前に、今の設定が入れ替わることを確かめる。 */
 function confirmImport() {
-  return window.confirm("今の設定を、読み込んだ内容で置き換えますか？（対局中の内容は消えて、最初からになります）");
+  return window.confirm("今の設定を、読み込んだ内容で置き換えますか？（対局は、いまの続きから再開します）");
 }
 
 ui.settingsExport.addEventListener("click", exportSettings);
@@ -1819,9 +1930,10 @@ function fillConditionSelect() {
 
 let gameReady = false; // 復元（または新しい対局）が済むまでは保存しない
 let saveGameTimer = null;
+let saveFailureShown = false;
 
 function gameSnapshot() {
-  return { mySide, plyCount, position, legalMoves, lastMoveInfo, history, redoStack };
+  return { mySide, plyCount, position, legalMoves, lastMoveInfo, history, redoStack, ended };
 }
 
 function stopSaveGameTimer() {
@@ -1833,9 +1945,14 @@ function stopSaveGameTimer() {
 
 /** いますぐ保存する（閉じるときなど）。 */
 function saveGameNow() {
-  if (!gameReady) return;
   stopSaveGameTimer();
-  saveGame(localStorage, gameSnapshot());
+  // 棋譜の局面を表示しているだけの間は保存しない（元の対局の続きを上書きしないように）
+  if (!gameReady || previewBackup) return;
+  const saved = saveGame(localStorage, gameSnapshot());
+  if (!saved && !saveFailureShown) {
+    saveFailureShown = true; // 指すたびに出さないよう、知らせるのは1回だけ
+    showNotice("この端末に盤面を保存できませんでした。閉じると、続きから再開できません。");
+  }
 }
 
 /** 盤面が変わったら保存する。続けて変わるので、少し待ってからまとめて書く。 */
@@ -1843,7 +1960,7 @@ function scheduleSaveGame() {
   if (!gameReady || saveGameTimer !== null) return;
   saveGameTimer = setTimeout(() => {
     saveGameTimer = null;
-    saveGame(localStorage, gameSnapshot());
+    saveGameNow();
   }, 300);
 }
 
@@ -1860,15 +1977,20 @@ async function restoreGame() {
   redoStack = game.redoStack;
   clearSelection();
   ui.mySide.value = mySide; // 「棋譜読込」の「自分が指す側」も合わせる
-  phase = position.turn === mySide ? "human" : "thinking";
-  render();
-  if (hasProgress(game)) showNotice("前回利用した時の盤面を復元しました。");
-  if (phase === "human") {
-    showTurnChecks();
-    maybeAnalyze();
-  } else {
-    runEngineTurn(); // 相手の手番で閉じていたときは、そのまま相手に指させる
+  ended = game.ended;
+  if (ended) {
+    phase = "over";
+    setMessage(ended);
+    render();
+    return true;
   }
+  phase = "thinking"; // 合法手がそろうまでは触れない
+  render();
+  const token = (gameToken += 1);
+  await refreshLegalMoves(); // 保存した合法手は使わず、いまの局面で調べ直す
+  if (token !== gameToken) return true; // 待っている間に、別の操作があった
+  resumeGame();
+  if (hasProgress(game) && phase !== "over") showNotice("前回利用した時の盤面を復元しました。");
   return true;
 }
 
@@ -1925,7 +2047,6 @@ window.__app = {
   newGame,
   loadKif,
   startFromKif,
-  syncDefaultSide,
   get parsedKif() { return parsedKif; },
   get mySide() { return mySide; },
   get checkItems() { return checkItems; },
@@ -1985,14 +2106,10 @@ document.querySelectorAll("[data-close]").forEach((button) => {
 
 // ---- 「新対局」は先手／後手を選ぶダイアログを開く ----
 {
-  const oldButton = document.getElementById("new-game");
+  const button = document.getElementById("new-game");
   const dialog = document.getElementById("dlg-newgame");
   const startButton = document.getElementById("newgame-start");
-  if (oldButton && dialog && startButton) {
-    // いまの「押したらすぐ始まる」動きを外すため、ボタンを複製して差し替える
-    // （複製では今までのイベントが引き継がれない）
-    const button = oldButton.cloneNode(true);
-    oldButton.replaceWith(button);
+  if (button && dialog && startButton) {
     button.addEventListener("click", () => dialog.showModal());
     startButton.addEventListener("click", () => {
       const chosen = dialog.querySelector('input[name="newgame-side"]:checked');
@@ -2008,15 +2125,6 @@ document.querySelectorAll("[data-close]").forEach((button) => {
 function syncBoardFlip() {
   const boardEl = document.getElementById("board");
   if (boardEl) boardEl.classList.toggle("flipped", mySide === "b");
-}
-syncBoardFlip();
-{
-  const start = document.getElementById("newgame-start");
-  if (start) start.addEventListener("click", () => setTimeout(syncBoardFlip, 0));
-  const sideSelect = document.getElementById("my-side");
-  if (sideSelect) sideSelect.addEventListener("change", () => setTimeout(syncBoardFlip, 0));
-  const apply = document.getElementById("kif-apply");
-  if (apply) apply.addEventListener("click", () => setTimeout(syncBoardFlip, 0));
 }
 
 
@@ -2042,25 +2150,14 @@ function syncResignButton() {
   if (resign) {
     resign.addEventListener("click", () => {
       if (phase !== "human" && phase !== "thinking") return;
-      phase = "over";
-      closeCheckPanel();
-      clearSelection();
-      const text = "あなたが投了しました。相手の勝ちです。";
-      setMessage(text);
-      showResult(text);
-      syncResignButton();
-      render();
+      gameToken += 1; // AIが考えていたら、その手は使わない
+      cancelAnalysis();
+      endGame("あなたが投了しました。相手の勝ちです。");
     });
-  }
-  // 対局を始めたら出す／終わったら隠す
-  for (const id of ["newgame-start", "kif-apply"]) {
-    const el = document.getElementById(id);
-    if (el) el.addEventListener("click", () => setTimeout(syncResignButton, 0));
   }
   const again = document.getElementById("result-newgame");
   if (again) again.addEventListener("click", () => {
     document.getElementById("dlg-result")?.close();
     document.getElementById("new-game")?.click();
   });
-  syncResignButton();
 }

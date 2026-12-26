@@ -7,14 +7,15 @@
 //   - 「打」は駒打ち。移動元が無い。
 //   - 「不成」は成らない。それ以外の「成」および と・馬・龍・成香・成桂・成銀 は成り。
 //   - 「変化：N手」以降は本筋ではないので読み飛ばす。
-//   - 盤面図から始まる棋譜（途中図）には対応しない。見つけたら理由を付けて記録する。
-//     黙って別の局面を再現するより、読めないと言うほうが安全なため。
+//   - 盤面図があれば、そこから開始局面を作る（kif-position.js）。無ければ手合割（平手・駒落ち）から作る。
+//   - 知らない手合割は、別の局面で始めないよう startUnknown で知らせる。
 
-import { createInitialPosition, HAND_PIECE_TYPES } from "./state.js";
+import { boardIndex, createInitialPosition, HAND_PIECE_TYPES } from "./state.js";
 import { squareToEngine, engineToSquare } from "./coords.js";
 import { applyMove } from "./moves.js";
 import { canMoveTo } from "./attack-map.js";
 import { parseKifPosition } from "./kif-position.js";
+import { handicapName, handicapPosition } from "./handicap.js";
 
 const RANK_KANJI = ["一", "二", "三", "四", "五", "六", "七", "八", "九"];
 
@@ -165,9 +166,10 @@ function parseMoveText(text, { previousTo, isFirstPlayer, position }) {
   if (!pieceToken) return { error: "駒の種類が読めません" };
 
   const isDropMove = rest.includes("打");
+  const alreadyPromoted = ALREADY_PROMOTED.has(pieceToken);
   let promoted;
   if (rest.includes("不成")) promoted = false;
-  else if (ALREADY_PROMOTED.has(pieceToken)) promoted = true;
+  else if (alreadyPromoted) promoted = false; // 盤上の駒を見て、下で決める
   else promoted = rest.includes("成");
 
   const letter = PIECE_TYPE[pieceToken];
@@ -180,16 +182,24 @@ function parseMoveText(text, { previousTo, isFirstPlayer, position }) {
   if (!fromSquare) {
     // 移動元が省略されている場合は、そのマスへ動ける同じ駒種の駒を盤面から探す（仕様 4.3.4）
     const owner = isFirstPlayer ? "w" : "b";
-    const found = findFromSquare(position, toSquare, letter, owner, rest);
+    const found = findFromSquare(position, toSquare, letter, owner, rest, alreadyPromoted);
     if (found.error) return { error: found.error };
     fromSquare = found.square;
+  }
+
+  // 「１一馬(22)」は成っている駒の移動なので + を付けない（付けると合法手に一致しない）。
+  // 盤上の駒がまだ成っていなければ、その手で成ったものとして読む。
+  if (alreadyPromoted) {
+    const { column, rank } = engineToSquare(fromSquare);
+    const piece = position.board[boardIndex(column, rank)];
+    promoted = Boolean(piece) && !piece.promoted;
   }
 
   return { move: `${fromSquare}${toSquare}${promoted ? "+" : ""}`, to: toSquare };
 }
 
 /** 移動元が書かれていないとき、盤面から特定する。 */
-function findFromSquare(position, toSquare, type, owner, text) {
+function findFromSquare(position, toSquare, type, owner, text, promoted) {
   const { column: toColumn, rank: toRank } = engineToSquare(toSquare);
   let candidates = [];
 
@@ -198,8 +208,14 @@ function findFromSquare(position, toSquare, type, owner, text) {
     if (!piece || piece.owner !== owner || piece.type !== type) continue;
     const column = 9 - (index % 9);
     const rank = Math.floor(index / 9) + 1;
-    if (canMoveTo(position, column, rank, toColumn, toRank)) candidates.push({ column, rank });
+    if (canMoveTo(position, column, rank, toColumn, toRank)) {
+      candidates.push({ column, rank, promoted: piece.promoted });
+    }
   }
+
+  // 「飛」と「龍」のように、成っているかどうかで絞れるなら絞る
+  const sameState = candidates.filter((candidate) => candidate.promoted === promoted);
+  if (sameState.length > 0) candidates = sameState;
 
   // 「直」は同じ筋から動かす手を指す
   if (candidates.length > 1 && text.includes("直")) {
@@ -231,12 +247,16 @@ function looksLikeBoardDiagram(trimmed) {
  *   moves: string[],
  *   errors: Array<{line: number, text: string, reason: string}>,
  *   result: string|null,
+ *   startUnknown: boolean, 開始局面が分からない（知らない手合割で、局面図も無い）
  * }}
  */
 export function parseKif(text) {
   // 「途中図だけの棋譜」（指し手が無く局面図から始まる）に対応する。
-  // 局面図があればそこから盤面を作り、無ければ平手の初期局面から始める。
-  const startPosition = parseKifPosition(text) ?? createInitialPosition();
+  // 局面図があればそこから盤面を作り、無ければ手合割（平手・駒落ち）の初期局面から始める。
+  const handicap = handicapName(text);
+  const known = parseKifPosition(text) ?? handicapPosition(handicap);
+  const startUnknown = known === null;
+  const startPosition = known ?? createInitialPosition();
   const moves = [];
   const errors = [];
   let result = null;
@@ -246,6 +266,12 @@ export function parseKif(text) {
   let position = startPosition;
 
   const lines = String(text).split(/\r?\n/);
+
+  if (startUnknown) {
+    const at = lines.findIndex((line) => line.includes("手合割"));
+    errors.push({ line: at + 1, text: lines[at], reason: `「${handicap}」の開始局面が分かりません` });
+    return { startPosition, moves, errors, result, startUnknown };
+  }
 
   lines.forEach((rawLine, index) => {
     const lineNumber = index + 1;
@@ -274,8 +300,10 @@ export function parseKif(text) {
     // 「その局面の合法手にない」として検出される。
     if (looksLikeBoardDiagram(trimmed)) return;
 
-    // 終局の表記
-    const resultWord = RESULT_WORDS.find((word) => trimmed.includes(word));
+    // 終局の表記。「3 投了」か「まで2手で中断」の行だけを見る
+    // （棋戦名や対局者名に同じ言葉が入っていても、そこで読むのをやめないように）
+    const isResultLine = /^([1-9][0-9]*\s|まで)/.test(trimmed) || RESULT_WORDS.includes(trimmed);
+    const resultWord = isResultLine && RESULT_WORDS.find((word) => trimmed.includes(word));
     if (resultWord) {
       result = resultWord;
       stopped = true;
@@ -286,8 +314,8 @@ export function parseKif(text) {
     const moveMatch = trimmed.match(/^([1-9][0-9]*)\s+(.+)$/);
     if (!moveMatch) return; // 見出しなど、読む必要のない行
 
-    const moveNumber = Number(moveMatch[1]);
-    const isFirstPlayer = /[▲☗]/.test(line) ? true : /[△☖]/.test(line) ? false : moveNumber % 2 === 1;
+    // 手番の印が無ければ局面の手番を使う（駒落ちや後手番の途中図では、1手目が後手になる）
+    const isFirstPlayer = /[▲☗]/.test(line) ? true : /[△☖]/.test(line) ? false : position.turn === "w";
 
     const parsed = parseMoveText(moveMatch[2], { previousTo, isFirstPlayer, position });
     if (!parsed || parsed.error) {
@@ -310,5 +338,5 @@ export function parseKif(text) {
     }
   });
 
-  return { startPosition, moves, errors, result };
+  return { startPosition, moves, errors, result, startUnknown };
 }

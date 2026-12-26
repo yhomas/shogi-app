@@ -4,6 +4,7 @@
 // 指し手の解釈は kif-parser.js が行う。ここは局面図の読み取りだけを担当する。
 
 import { boardIndex, createInitialPosition } from "./state.js";
+import { handicapName } from "./handicap.js";
 
 const GLYPHS = {
   歩: ["P", false], 香: ["L", false], 桂: ["N", false], 銀: ["S", false],
@@ -13,6 +14,14 @@ const GLYPHS = {
 };
 
 const KANJI_COUNT = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+
+/** 漢数字の枚数（十八まで。歩は最大18枚）。空は1枚、読めなければ0。 */
+function kanjiCount(text) {
+  if (text === "") return 1;
+  if (text.length === 2 && text[0] === "十") return 10 + (KANJI_COUNT[text[1]] ?? 0);
+  return KANJI_COUNT[text] ?? 0;
+}
+
 const HAND_TYPE = { 歩: "P", 香: "L", 桂: "N", 銀: "S", 金: "G", 角: "B", 飛: "R" };
 
 /** 図の1マス（例 "v桂"）を駒にする。空マスや読めない文字は null。 */
@@ -40,7 +49,7 @@ export function parseHands(line) {
     const found = token.match(/^([歩香桂銀金角飛])([一二三四五六七八九十]*)$/);
     if (!found) continue;
     const type = HAND_TYPE[found[1]];
-    hands[type] += found[2] === "" ? 1 : KANJI_COUNT[found[2]] ?? 0;
+    hands[type] += kanjiCount(found[2]);
   }
   return hands;
 }
@@ -88,11 +97,15 @@ export function parseKifPosition(text) {
   }
 
   for (const line of lines) {
-    if (/後手の持駒/.test(line)) position.hands.b = parseHands(line);
-    if (/先手の持駒/.test(line)) position.hands.w = parseHands(line);
+    if (/(後手|上手)の持駒/.test(line)) position.hands.b = parseHands(line);
+    if (/(先手|下手)の持駒/.test(line)) position.hands.w = parseHands(line);
   }
 
-  // 局面図には手番の記載が無いので、平手の並びと同じく先手から始める
-  position.turn = "w";
+  // 後手から指す局面には「後手番」の行が付く。
+  // 行が無ければ、駒落ちは上手（後手側）から、それ以外は先手から始める
+  const turnLine = lines.map((line) => line.trim()).find((line) => /^(先手|下手|後手|上手)番$/.test(line));
+  const handicap = handicapName(text);
+  if (turnLine) position.turn = /^(後手|上手)/.test(turnLine) ? "b" : "w";
+  else position.turn = handicap.endsWith("落ち") ? "b" : "w";
   return position;
 }

@@ -201,6 +201,8 @@ button:disabled { opacity: 0.45; cursor: default; }
 /* 手番の様子（エラーではない知らせ）は赤くしない */
 .message.state { color: #5f5647; }
 
+/* ダイアログの中身が、枠の端に付かないようにする */
+#dlg-kif > .bar, #dlg-kif > .hint, #dlg-kif > .paste { margin: 10px 14px; }
 .kif input[type="file"] { font-size: 13px; max-width: 220px; }
 
 .hand-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

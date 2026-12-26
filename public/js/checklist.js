@@ -165,12 +165,14 @@ export function loadItems(storage = globalThis.localStorage) {
   }
 }
 
-/** 項目を保存する。保存できない場合も例外を投げない。 */
+/** 項目を保存する。保存できたら true。保存できない場合も例外を投げない。 */
 export function saveItems(items, storage = globalThis.localStorage) {
-  if (!storage || typeof storage.setItem !== "function") return;
+  if (!storage || typeof storage.setItem !== "function") return false;
   try {
     storage.setItem(STORAGE_KEY, JSON.stringify(items ?? []));
+    return true;
   } catch (error) {
     // 容量超過など。保存できなくても対局は続けられるようにする。
+    return false;
   }
 }
