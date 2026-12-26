@@ -1215,8 +1215,9 @@ function undo() {
  */
 function redo() {
   if (redoStack.length === 0) return;
+  // 進む前の局面を控えておく（「待った」で戻ってくる先。指したときの履歴と同じ形）
+  history.push({ position, legalMoves, lastMoveInfo, plyCount });
   const snapshot = redoStack.shift();
-  history.push(snapshot);
   position = snapshot.position;
   legalMoves = snapshot.legalMoves;
   lastMoveInfo = snapshot.lastMoveInfo ?? null;
