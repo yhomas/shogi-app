@@ -3,6 +3,7 @@
 // 1つの項目は、1枚以上の「札」（card）に分かれる。札の形:
 //   { title, question, kind, answer, marks(), numbers, reveal() }
 //   kind … "info"（読んで次へ） / "counts"（利きの数を答える） / "choice"（選ぶ） / "squares"（盤のマスを選ぶ）
+//           "assign"（1枚の駒を利かせるマスを決める。決めた前提は、後の項目の数え方に使う）
 //   marks() … 答える前に盤に付ける印
 //   reveal() … 答えの表示 { lines, marks, line }。line があれば盤で1手ずつ進められる
 //
@@ -10,7 +11,8 @@
 
 import { countAttacks } from "./attack-map.js";
 import {
-  exchangeOn, guideOf, kingSquare, knightThreat, matingLine, neighborReports, overloadedPieces, pinnedSquares,
+  coverConflicts, coverSets, exchangeOn, guideOf, kingSquare, knightThreat, matingLine, neighborReports,
+  piecesToAssign, pinnedSquares, withAssignments,
 } from "./drill.js";
 import { nameOf } from "./move-text.js";
 import { squareToJapanese } from "./pv-text.js";
@@ -101,44 +103,70 @@ export function createDrill({ elements: ui, render, onFinish, findMate }) {
     }));
   }
 
-  function overloadCards(title, position, reports) {
-    const pieces = overloadedPieces(reports, position, run.side);
-    if (pieces.length === 0) {
-      return [infoCard(title, "相手の利きがあるマスを、1枚で2つ以上受けている駒はありません。", () => badgeMarks(reports))];
-    }
-    return pieces.map((piece) => ({
-      title,
-      kind: "choice",
-      question: `${pieceAt(position, piece.index)} は ${names(piece.squares)} を1枚で受けています。どこか1つで使っても、ほかのマスは守りきれますか？`,
-      choices: ["守りきれる", "足りなくなる"],
-      answer: isShort(piece) ? 1 : 0,
-      marks: () => overloadMarks(piece),
-      reveal() {
-        const map = overloadMarks(piece);
-        for (const report of reports) {
-          if (!piece.squares.includes(report.index)) continue;
-          map.get(report.index).badge = { text: signed(report.diff), tone: toneOf(report.diff) };
-        }
-        return {
+  /** 決めた前提で数え直した利き。 */
+  const currentReports = () => withAssignments(run.reports, run.assigned);
+
+  const setNames = (squares) => squares.map(squareName).join("＋");
+
+  function assignCards(title, position) {
+    run.assigned.clear();
+    const pieces = piecesToAssign(run.reports, position, run.side);
+    const cards = pieces.map((piece) => {
+      const sets = coverSets(position, piece.index, piece.squares);
+      const setsLine = `同時に利かせられる組: ${sets.map(setNames).join(" ／ ")}`;
+      return {
+        title,
+        kind: "assign",
+        piece: piece.index,
+        candidates: piece.squares,
+        question: `${pieceAt(position, piece.index)} は ${names(piece.squares)} に利いています。どのマスに利かせる前提にしますか？ 同時に利かせられるマスは、いくつ選んでもかまいません。`,
+        hint: setsLine,
+        // 選んだとおりに数え直した差を、選んでいる最中から見せる
+        marks: (picked) => assignMarks(piece, picked),
+        check: (picked) =>
+          coverConflicts(position, piece.index, picked).map(
+            ({ moved, lost }) => `${squareName(moved)} へ動くと、${squareName(lost)} の利きが外れます。`,
+          ),
+        reveal: () => ({
           lines: [
-            isShort(piece)
-              ? `足りなくなります。ほかで使うと利きが負けるマス: ${names(piece.broken)}`
-              : "この駒を1つのマスで使っても、ほかのマスの利きは負けに変わりません。",
+            `${pieceAt(position, piece.index)} は ${names(run.assigned.get(piece.index))} に利かせる前提にします。`,
+            setsLine,
           ],
-          marks: map,
-        };
+          marks: assignMarks(piece, run.assigned.get(piece.index)),
+        }),
+      };
+    });
+
+    cards.push({
+      title,
+      kind: "info",
+      question: "",
+      marks: () => badgeMarks(currentReports()),
+      reveal() {
+        const reports = currentReports();
+        const lines =
+          pieces.length === 0
+            ? ["相手の利きがあるマスを受けている駒は、どれも全部のマスに同時に利かせられます。選ぶ必要はありません。"]
+            : [
+                "この前提で数え直しました。この後の項目も、この数で確かめます。",
+                ...reports.filter((report) => report.opp.length > 0).map(reportLine),
+              ];
+        return { lines, marks: badgeMarks(reports) };
       },
-    }));
+    });
+    return cards;
   }
 
-  // broken のマス自身で使うぶんには足りている。「ほかのマスで使ったとき」に負けるマスがあれば足りない
-  function isShort(piece) {
-    return piece.broken.length > 0;
-  }
-
-  function overloadMarks(piece) {
+  function assignMarks(piece, picked) {
+    const reports = withAssignments(run.reports, new Map([...run.assigned, [piece.index, picked]]));
     const map = new Map();
-    for (const square of piece.squares) mark(map, square, "drill-focus");
+    for (const report of reports) {
+      if (!piece.squares.includes(report.index)) continue;
+      mark(map, report.index, picked.includes(report.index) ? "drill-picked" : "drill-near").badge = {
+        text: signed(report.diff),
+        tone: toneOf(report.diff),
+      };
+    }
     mark(map, piece.index, "drill-mine");
     return map;
   }
@@ -166,7 +194,11 @@ export function createDrill({ elements: ui, render, onFinish, findMate }) {
       squaresCard(title, reports, "0.5差で勝っているマスを、盤で選んでください。", close, () => []),
     ];
     for (const report of reports.filter(close)) {
-      const result = exchangeOn(position, report.index);
+      // ほかのマスに利かせる前提にした駒は、この取り合いには使わない
+      const unused = [...run.assigned]
+        .filter(([from, squares]) => from !== report.index && !squares.includes(report.index))
+        .map(([from]) => from);
+      const result = exchangeOn(position, report.index, unused);
       if (!result) continue;
       const own = result.gained[run.side];
       const their = result.gained[run.side === "w" ? "b" : "w"];
@@ -182,6 +214,7 @@ export function createDrill({ elements: ui, render, onFinish, findMate }) {
           lines: [
             `${kept ? "自分" : "相手"}の駒が残ります。取り合い: ${result.texts.join(" ")}`,
             `自分が取った駒: ${captured(own)}／相手が取った駒: ${captured(their)}`,
+            ...(unused.length ? [`使わない前提の駒: ${unused.map((from) => pieceAt(position, from)).join("・")}`] : []),
             "相手に渡る駒で、次に玉が危なくならないかも確かめてください（安い駒から取り合った場合です）。",
           ],
           marks: new Map([[report.index, { classes: ["drill-focus"] }]]),
@@ -276,19 +309,17 @@ export function createDrill({ elements: ui, render, onFinish, findMate }) {
     return { title, kind: "info", question: "", marks, reveal: () => ({ lines: text ? [text] : [], marks: marks() }) };
   }
 
-  function buildCards(items, position) {
-    const reports = neighborReports(position, run.side);
-    const pinned = pinnedSquares(position, run.side);
-    return items.flatMap((item) => {
-      switch (guideOf(item)) {
-        case "count": return countCards(item.text, position, reports, pinned);
-        case "overload": return overloadCards(item.text, position, reports);
-        case "exchange": return exchangeCards(item.text, position, reports);
-        case "losing": return losingCards(item.text, reports);
-        case "knight": return knightCards(item.text, position);
-        default: return [infoCard(item.text, "盤を見て確かめたら「次へ」を押してください。")];
-      }
-    });
+  /** 1つの項目の札を作る。前の項目で決めた前提を使うので、その項目に来てから作る。 */
+  function buildCards(item) {
+    const { position } = run;
+    switch (guideOf(item)) {
+      case "count": return countCards(item.text, position, run.reports, pinnedSquares(position, run.side));
+      case "overload": return assignCards(item.text, position);
+      case "exchange": return exchangeCards(item.text, position, currentReports());
+      case "losing": return losingCards(item.text, currentReports());
+      case "knight": return knightCards(item.text, position);
+      default: return [infoCard(item.text, "盤を見て確かめたら「次へ」を押してください。")];
+    }
   }
 
   // ---- 進行 ----
@@ -299,10 +330,12 @@ export function createDrill({ elements: ui, render, onFinish, findMate }) {
    */
   function start({ items, position, side, style, sources }) {
     run = {
-      position, side, style, cards: [], at: 0, step: null, correct: 0, asked: 0, startedAt: Date.now(),
+      position, side, style, items, itemAt: 0, cards: [], at: 0, step: null, correct: 0, asked: 0, startedAt: Date.now(),
+      reports: neighborReports(position, side),
+      assigned: new Map(), // 駒のマス → 利かせる前提のマス
       rawSources: (from, to) => sources[side][to].includes(from),
     };
-    run.cards = buildCards(items, position);
+    run.cards = buildCards(items[0]);
     showCard();
   }
 
@@ -314,8 +347,8 @@ export function createDrill({ elements: ui, render, onFinish, findMate }) {
 
   function showCard() {
     const card = run.cards[run.at];
-    run.step = { card, shown: null, picked: new Set(), counts: { mine: null, opp: null }, verdict: null, lineAt: 0, busy: false };
-    if (card.kind === "info" || run.style === "show") reveal(null);
+    run.step = { card, shown: null, picked: new Set(), counts: { mine: null, opp: null }, verdict: null, lineAt: 0, busy: false, problems: [] };
+    if (card.kind === "info" || (run.style === "show" && card.kind !== "assign")) reveal(null);
     else update();
   }
 
@@ -340,6 +373,25 @@ export function createDrill({ elements: ui, render, onFinish, findMate }) {
     update();
   }
 
+  /** 選んだマスを、その駒の前提にする。同時に利かせられない組があれば、選び直してもらう。 */
+  function assign() {
+    const { step } = run;
+    const picked = [...step.picked];
+    const problems = step.card.check(picked);
+    if (step.verdict === null) {
+      // 成績は、最初に決めたときに同時に利く組だけを選べていたか
+      step.verdict = problems.length === 0;
+      run.asked += 1;
+      if (step.verdict) run.correct += 1;
+    }
+    step.problems = problems;
+    if (problems.length === 0) {
+      run.assigned.set(step.card.piece, picked);
+      step.shown = step.card.reveal();
+    }
+    update();
+  }
+
   function isCorrect(card, given) {
     if (card.kind === "counts") return given.mine === card.answer.mine && given.opp === card.answer.opp;
     if (card.kind === "squares") {
@@ -356,6 +408,13 @@ export function createDrill({ elements: ui, render, onFinish, findMate }) {
     }
     run.at += 1;
     if (run.at < run.cards.length) {
+      showCard();
+      return;
+    }
+    run.itemAt += 1;
+    if (run.itemAt < run.items.length) {
+      run.cards = buildCards(run.items[run.itemAt]);
+      run.at = 0;
       showCard();
       return;
     }
@@ -378,8 +437,9 @@ export function createDrill({ elements: ui, render, onFinish, findMate }) {
   /** 盤のマスが押されたとき。 */
   function onSquare(index) {
     const step = run?.step;
-    if (!step || step.shown || step.card.kind !== "squares" || !step.card.candidates.includes(index)) return;
+    if (!step || step.shown || !["squares", "assign"].includes(step.card.kind) || !step.card.candidates.includes(index)) return;
     if (!step.picked.delete(index)) step.picked.add(index);
+    step.problems = [];
     update();
   }
 
@@ -432,7 +492,16 @@ export function createDrill({ elements: ui, render, onFinish, findMate }) {
       });
     }
     if (card.kind === "choice") return [bar(...card.choices.map((text, at) => button(text, () => reveal(at))))];
+    if (card.kind === "assign") {
+      const text = step.picked.size ? `${names([...step.picked])} に利かせる` : "どのマスにも利かせない";
+      return [...(run.style === "show" ? [line(card.hint)] : []), bar(button(text, assign))];
+    }
     return [bar(button("答え合わせ", () => reveal([...step.picked])))];
+  }
+
+  function verdictLine({ card, verdict }) {
+    if (card.kind === "assign") return line(verdict ? "○ 同時に利かせられます" : "選び直して決めました", verdict ? "ok" : "");
+    return line(verdict ? "○ 正解" : "× ちがいます", verdict ? "ok" : "ng");
   }
 
   function lineControls(step) {
@@ -460,15 +529,18 @@ export function createDrill({ elements: ui, render, onFinish, findMate }) {
       ui.skip.hidden = true;
     } else {
       const { step } = run;
-      ui.progress.textContent = `${run.at + 1}/${run.cards.length}`;
+      ui.progress.textContent = `${run.itemAt + 1}/${run.items.length}項目${run.cards.length > 1 ? `（${run.at + 1}/${run.cards.length}）` : ""}`;
       ui.title.textContent = step.card.title;
       ui.question.textContent = step.card.question;
       ui.answer.append(...answerControls(step));
+      if (step.problems.length) {
+        ui.result.append(line("× 同時には利かせられません。選び直してください。", "ng"), ...step.problems.map((text) => line(text)));
+      }
       if (step.shown) {
-        if (step.verdict !== null) ui.result.append(line(step.verdict ? "○ 正解" : "× ちがいます", step.verdict ? "ok" : "ng"));
+        if (step.verdict !== null) ui.result.append(verdictLine(step));
         ui.result.append(...step.shown.lines.map((text) => line(text)), ...lineControls(step));
       }
-      ui.next.textContent = run.at === run.cards.length - 1 && run.asked === 0 ? "盤に戻って指す" : "次へ";
+      ui.next.textContent = run.at === run.cards.length - 1 && run.itemAt === run.items.length - 1 && run.asked === 0 ? "盤に戻って指す" : "次へ";
       ui.next.hidden = !step.shown;
       ui.skip.hidden = false;
     }
@@ -486,8 +558,8 @@ export function createDrill({ elements: ui, render, onFinish, findMate }) {
     const { step } = run;
     const moves = step.shown?.line;
     const moving = moves && step.lineAt > 0;
-    const marks = step.shown ? step.shown.marks : step.card.marks();
-    if (!step.shown) for (const square of step.picked) marks.set(square, { classes: ["drill-picked"] });
+    const marks = step.shown ? step.shown.marks : step.card.marks([...step.picked]);
+    if (!step.shown && step.card.kind === "squares") for (const square of step.picked) marks.set(square, { classes: ["drill-picked"] });
     return {
       position: moving ? moves.positions[step.lineAt] : run.position,
       marks: moving ? new Map() : marks,

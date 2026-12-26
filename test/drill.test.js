@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { attackSources, countAttacks } from "../public/js/attack-map.js";
 import { boardIndex, createInitialPosition, emptyHands } from "../public/js/state.js";
 import {
-  exchangeOn, guideOf, kingSquare, knightThreat, matingLine, neighborReports, neighborSquares,
-  overloadedPieces, pinnedSquares,
+  coverConflicts, coverSets, exchangeOn, guideOf, kingSquare, knightThreat, matingLine, neighborReports, neighborSquares,
+  piecesToAssign, pinnedSquares, withAssignments,
 } from "../public/js/drill.js";
 
 const at = (square) => boardIndex(Number(square[0]), Number(square[1]));
@@ -63,15 +63,48 @@ test("後手側から見ても同じように数える", () => {
   assert.equal(report(position, "52", "b").oppScore, 1);
 });
 
-test("1枚で2マス以上を受けている駒と、使うと負けるマス", () => {
-  // ５八の金が ６八 と ４八 を受けている。４八は 玉・金 対 と・香 で、金を使うと負ける
+test("金は、左と右には同時に利かせられず、前と左前・右前には利かせられる", () => {
+  const position = board({ 55: "G", 59: "K", 51: "vK" });
+  const conflicts = (...squares) => coverConflicts(position, at("55"), squares.map(at));
+  assert.deepEqual(conflicts("65", "45"), [
+    { moved: at("65"), lost: at("45") },
+    { moved: at("45"), lost: at("65") },
+  ]);
+  assert.deepEqual(conflicts("54", "64"), []);
+  assert.deepEqual(conflicts("54", "44"), []);
+  // 前へ動くと左の利きは外れるが、左へ動いても前の利きは残る。片方でも外れるなら同時とはみなさない
+  assert.deepEqual(conflicts("54", "65"), [{ moved: at("54"), lost: at("65") }]);
+  // 前・左前・右前の3つは、左前へ動くと右前が外れる
+  assert.deepEqual(coverSets(position, at("55"), ["64", "54", "44"].map(at)), [
+    [at("64"), at("54")],
+    [at("54"), at("44")],
+  ]);
+});
+
+test("飛は同じ筋なら同時に利き、後手の駒は向きを逆に見る", () => {
+  const rook = board({ 28: "R", 59: "K", 51: "vK" });
+  assert.deepEqual(coverConflicts(rook, at("28"), [at("48"), at("58")]), []);
+  const gold = board({ 55: "vG", 59: "K", 51: "vK" });
+  assert.deepEqual(coverConflicts(gold, at("55"), [at("56"), at("66")]), []);
+  assert.equal(coverConflicts(gold, at("55"), [at("54"), at("56")]).length, 2);
+});
+
+test("利かせるマスを決める駒と、決めた前提での数え直し", () => {
+  // ５八の金が ６八 と ４八 を受けている。４八は 玉・金 対 と・香
   const position = board({ 59: "K", 58: "G", 67: "vP+", 47: "vP+", 46: "vL", 11: "vK" });
-  const [gold, ...rest] = overloadedPieces(neighborReports(position, "w"), position, "w");
-  assert.deepEqual(gold, { index: at("58"), squares: [at("68"), at("48")], broken: [at("48")] });
-  assert.equal(rest.length, 0);
-  // 相手の利きが1マスだけなら、重なりは無い
+  const reports = neighborReports(position, "w");
+  assert.deepEqual(piecesToAssign(reports, position, "w"), [{ index: at("58"), squares: [at("68"), at("48")] }]);
+  const diffs = (assigned) =>
+    Object.fromEntries(withAssignments(reports, assigned).map((entry) => [entry.index, entry.diff]));
+  const before = diffs(new Map());
+  const after = diffs(new Map([[at("58"), [at("68")]]]));
+  assert.equal(before[at("48")], 0);
+  assert.equal(after[at("48")], -1);
+  assert.equal(after[at("68")], before[at("68")]);
+  assert.equal(after[at("49")], before[at("49")], "相手の利きが無いマスは変わらない");
+  // 相手の利きが1マスだけなら、決める必要は無い
   const single = board({ 59: "K", 58: "G", 47: "vP+", 11: "vK" });
-  assert.deepEqual(overloadedPieces(neighborReports(single, "w"), single, "w"), []);
+  assert.deepEqual(piecesToAssign(neighborReports(single, "w"), single, "w"), []);
 });
 
 test("取り合いは安い駒から使い、玉は最後に取る", () => {
@@ -94,6 +127,11 @@ test("取り返されるマスには玉で取りに行かない", () => {
   assert.equal(result.texts.length, 1);
   assert.equal(result.holder, "b");
   assert.equal(exchangeOn(position, at("48")), null);
+});
+
+test("ほかのマスに利かせる前提の駒は、取り合いに使わない", () => {
+  const position = board({ 59: "K", 58: "G", 69: "S", 57: "vP+", 55: "vR", 11: "vK" });
+  assert.equal(exchangeOn(position, at("58"), [at("69")]).texts.length, 1);
 });
 
 test("桂を打たれる条件", () => {

@@ -3,6 +3,8 @@
 // 数え方の約束:
 //   - 利きは盤に出している数字と同じ数え方（attack-map.js）。玉の利きも1つと数える。
 //   - マスに駒があれば、その駒の側に 0.5 を足す。
+//   - 1枚の駒が2つのマスに「同時に利かせられる」のは、どちらへ動いた後も、もう片方に利きが残るとき。
+//     例: 金の「前」と「左前」は同時に利く。「左」と「右」は、片方へ動くともう片方の利きが外れる。
 //   - 相手の飛び駒と自玉の間に1枚だけある自駒は動けないので、その駒の利きは数えない。
 //
 // DOM もエンジンも使わない。画面は drill-view.js が受け持つ。
@@ -18,7 +20,7 @@ export const GUIDE_TYPES = [
   ["auto", "文章から自動で選ぶ"],
   ["none", "なし（文章だけ）"],
   ["count", "玉のまわりの利きを数える"],
-  ["overload", "1枚で何マスも受けている駒"],
+  ["overload", "各駒をどのマスに利かせるか決める"],
   ["exchange", "0.5差で勝つマスの取り合い"],
   ["losing", "利きで負けているマス"],
   ["knight", "桂打ちから詰むか"],
@@ -115,23 +117,71 @@ export function neighborReports(position, side) {
   });
 }
 
+/** from の駒が a へ動いた後も、b に利いているか。 */
+function stillCovers(position, from, a, b) {
+  const board = position.board.slice();
+  board[a] = board[from];
+  board[from] = null;
+  return attackSources({ ...position, board })[position.board[from].owner][b].includes(a);
+}
+
 /**
- * 相手の利きがあるマスを、1枚で2つ以上受けている自駒（玉は除く）。
- * その駒を1つのマスで使うと、ほかのマスで利きが負けに変わるかも調べる。
- * @returns {{index: number, squares: number[], broken: number[]}[]}
- *   broken は、ほかで使うと負けに変わるマス
+ * 選んだマスのうち、1枚の駒では同時に利かせられない組。
+ * @returns {{moved: number, lost: number}[]} moved へ動くと lost の利きが外れる
  */
-export function overloadedPieces(reports, position, side) {
-  const contested = reports.filter((report) => report.opp.length > 0);
-  const found = [];
-  for (const index of squaresOf(position, side)) {
-    if (position.board[index].type === "K") continue;
-    const covered = contested.filter((report) => report.mine.includes(index));
-    if (covered.length < 2) continue;
-    const broken = covered.filter((report) => report.diff >= 0 && report.diff - 1 < 0);
-    found.push({ index, squares: covered.map((r) => r.index), broken: broken.map((r) => r.index) });
+export function coverConflicts(position, from, squares) {
+  const conflicts = [];
+  for (const moved of squares) {
+    for (const lost of squares) {
+      if (moved !== lost && !stillCovers(position, from, moved, lost)) conflicts.push({ moved, lost });
+    }
   }
-  return found;
+  return conflicts;
+}
+
+/** 同時に利かせられるマスの組（これ以上マスを足せないものだけ。多い順）。 */
+export function coverSets(position, from, squares) {
+  const conflicts = coverConflicts(position, from, squares);
+  const clash = (a, b) =>
+    conflicts.some(({ moved, lost }) => (moved === a && lost === b) || (moved === b && lost === a));
+  let sets = [[]];
+  for (const square of squares) {
+    sets = sets.concat(sets.filter((set) => !set.some((other) => clash(other, square))).map((set) => [...set, square]));
+  }
+  return sets
+    .filter((set) => set.length > 0)
+    .filter((set) => !squares.some((square) => !set.includes(square) && !set.some((other) => clash(other, square))))
+    .sort((a, b) => b.length - a.length);
+}
+
+/**
+ * 相手の利きがあるマスを2つ以上受けていて、全部を同時には利かせられない自駒（玉は除く）。
+ * どのマスに利かせる前提にするかを決める必要がある。
+ * @returns {{index: number, squares: number[]}[]}
+ */
+export function piecesToAssign(reports, position, side) {
+  const contested = reports.filter((report) => report.opp.length > 0);
+  return squaresOf(position, side)
+    .filter((index) => position.board[index].type !== "K")
+    .map((index) => ({
+      index,
+      squares: contested.filter((report) => report.mine.includes(index)).map((report) => report.index),
+    }))
+    .filter(({ index, squares }) => coverConflicts(position, index, squares).length > 0);
+}
+
+/**
+ * 「この駒はこのマスに利かせる」という前提で、利きを数え直す。
+ * 相手の利きが無いマスは、前提を決める対象ではないのでそのまま数える。
+ * @param {Map<number, number[]>} assigned 駒のマス → 利かせるマス
+ */
+export function withAssignments(reports, assigned) {
+  return reports.map((report) => {
+    if (report.opp.length === 0) return report;
+    const mine = report.mine.filter((from) => !assigned.has(from) || assigned.get(from).includes(report.index));
+    const mineScore = report.mineScore - (report.mine.length - mine.length);
+    return { ...report, mine, mineScore, diff: mineScore - report.oppScore };
+  });
 }
 
 const VALUE = { P: 1, L: 2, N: 3, S: 4, G: 5, B: 7, R: 8, K: 100 };
@@ -142,11 +192,11 @@ function pieceValue(piece) {
 }
 
 /** 取り合いで次に使う駒。安い駒から使い、玉は取り返されないときだけ使う。 */
-function nextCapturer(position, target, king) {
+function nextCapturer(position, target, king, unused) {
   const side = position.turn;
   const pinned = new Set(pinnedSquares(position, side));
   const candidates = squaresOf(position, side)
-    .filter((from) => !pinned.has(from) && canReach(position, from, target))
+    .filter((from) => !pinned.has(from) && !unused.includes(from) && canReach(position, from, target))
     .sort((a, b) => pieceValue(position.board[a]) - pieceValue(position.board[b]));
   for (const from of candidates) {
     if (from !== king[side]) return from;
@@ -167,10 +217,11 @@ function promotes(piece, from, target) {
 /**
  * 1つのマスで、取れるだけ取り合うとどうなるかを並べる（安い駒から使う）。
  * そのマスに駒がある側の、相手から取り始める。
+ * unused は使わない駒のマス（ほかのマスに利かせる前提にした駒）。
  * @returns {{positions: object[], texts: string[], gained: {w: string[], b: string[]}, holder: string}|null}
  *   positions[0] は取り合う前。holder は最後にそのマスに残った駒の持ち主。取り合いにならなければ null
  */
-export function exchangeOn(position, target) {
+export function exchangeOn(position, target, unused = []) {
   const occupant = position.board[target];
   if (!occupant || occupant.type === "K") return null;
   const king = {};
@@ -182,7 +233,7 @@ export function exchangeOn(position, target) {
   for (;;) {
     king.w = kingSquare(current, "w");
     king.b = kingSquare(current, "b");
-    const from = nextCapturer(current, target, king);
+    const from = nextCapturer(current, target, king, unused);
     if (from === -1) break;
     const piece = current.board[from];
     const move = `${engineSquare(from)}${engineSquare(target)}${promotes(piece, from, target) ? "+" : ""}`;
