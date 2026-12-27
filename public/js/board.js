@@ -33,7 +33,8 @@ function pieceGlyph(piece) {
  *   destinations?: string[],
  *   lastMove?: {from: number|null, to: number|null, mine: boolean}|null,
  *   marks?: Map<number, {classes: string[], badge?: {text: string, tone: string}}>|null,
- * }} [options] marks は鍛錬ガイドの印（マスに付けるクラスと、小さな札）
+ *   arrows?: {from: number, to: number, used: boolean}[],
+ * }} [options] marks と arrows は鍛錬ガイドの印（マスに付けるクラスと小さな札、駒から利かせるマスへの矢印）
  */
 export function renderBoard(rootEl, position, options = {}) {
   const {
@@ -44,6 +45,7 @@ export function renderBoard(rootEl, position, options = {}) {
     destinations = [],
     lastMove = null,
     marks = null,
+    arrows = [],
   } = options;
 
   const oppSide = mySide === "w" ? "b" : "w";
@@ -124,4 +126,31 @@ export function renderBoard(rootEl, position, options = {}) {
       rootEl.appendChild(square);
     }
   }
+  if (arrows.length > 0) rootEl.appendChild(arrowLayer(arrows));
+}
+
+const SVG = "http://www.w3.org/2000/svg";
+
+/** 盤に重ねる矢印。1マスを1とした座標で描く。 */
+function arrowLayer(arrows) {
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("class", "drill-arrows");
+  svg.setAttribute("viewBox", "0 0 9 9");
+  svg.setAttribute("aria-hidden", "true");
+  for (const { from, to, used } of arrows) {
+    const [x1, y1, x2, y2] = [from, to].flatMap((index) => [(index % 9) + 0.5, Math.floor(index / 9) + 0.5]);
+    const length = Math.hypot(x2 - x1, y2 - y1);
+    const [dx, dy] = [(x2 - x1) / length, (y2 - y1) / length];
+    // 駒の字と、行き先の札に重ならないよう、両端を少し空ける
+    const [tipX, tipY] = [x2 - dx * 0.2, y2 - dy * 0.2];
+    const line = document.createElementNS(SVG, "line");
+    const ends = { x1: x1 + dx * 0.32, y1: y1 + dy * 0.32, x2: tipX - dx * 0.15, y2: tipY - dy * 0.15 };
+    for (const [name, value] of Object.entries(ends)) line.setAttribute(name, value.toFixed(3));
+    const head = document.createElementNS(SVG, "polygon");
+    const side = (sign) => `${(tipX - dx * 0.24 - sign * dy * 0.13).toFixed(3)},${(tipY - dy * 0.24 + sign * dx * 0.13).toFixed(3)}`;
+    head.setAttribute("points", `${tipX.toFixed(3)},${tipY.toFixed(3)} ${side(1)} ${side(-1)}`);
+    if (!used) for (const el of [line, head]) el.setAttribute("class", "unused");
+    svg.append(line, head);
+  }
+  return svg;
 }

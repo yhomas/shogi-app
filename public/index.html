@@ -47,14 +47,12 @@
   <!-- 鍛錬ガイド。盤を見ながら押せるように、盤のすぐ下に置く -->
   <section class="panel" id="drill-panel" hidden>
     <h2>鍛錬ガイド <span class="aside" id="drill-progress"></span></h2>
-    <p id="drill-title"></p>
-    <p id="drill-question"></p>
-    <div id="drill-answer"></div>
-    <div id="drill-result" aria-live="polite"></div>
     <div class="bar">
       <button id="drill-next" type="button">次へ</button>
       <button id="drill-skip" type="button">この手番は飛ばす</button>
     </div>
+    <p id="drill-title"></p>
+    <div id="drill-result" aria-live="polite"></div>
   </section>
 
   <div class="message" id="message"></div>
@@ -189,14 +187,12 @@
 <dialog id="dlg-drill">
   <div class="dialog-head"><h2>鍛錬ガイド</h2><button type="button" class="dialog-close" data-close="dlg-drill">閉じる</button></div>
   <div class="settings">
-    <p class="hint">自分の手番が来るたびに、思考チェックの項目を上から順に、盤に印を出しながら1つずつ確かめます。終わるまでは指せません（「この手番は飛ばす」で抜けられます）。</p>
+    <p class="hint">自分の手番が来るたびに、思考チェックの項目を上から順に、盤に答えを出しながら1項目ずつ確かめます。見て確認したら、次の項目へ進みます。終わるまでは指せません（「この手番は飛ばす」で抜けられます）。</p>
     <div class="bar">
       <label>確かめる項目
         <select id="drill-group"></select>
       </label>
     </div>
-    <p><label><input type="radio" name="drill-style" value="answer" checked> 自分で答えてから、答え合わせをする</label></p>
-    <p><label><input type="radio" name="drill-style" value="show"> 答えを見ながら確かめる（手順を覚えるとき）</label></p>
     <div class="bar">
       <button id="drill-start" type="button">ガイドを始める</button>
       <button id="drill-stop" type="button">ガイドをやめる</button>

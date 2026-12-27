@@ -20,7 +20,7 @@ export const GUIDE_TYPES = [
   ["auto", "文章から自動で選ぶ"],
   ["none", "なし（文章だけ）"],
   ["count", "玉のまわりの利きを数える"],
-  ["overload", "各駒をどのマスに利かせるか決める"],
+  ["overload", "各駒が同時に利かせられるマス"],
   ["exchange", "0.5差で勝つマスの取り合い"],
   ["losing", "利きで負けているマス"],
   ["knight", "桂打ちから詰むか"],
@@ -155,19 +155,47 @@ export function coverSets(position, from, squares) {
 }
 
 /**
- * 相手の利きがあるマスを2つ以上受けていて、全部を同時には利かせられない自駒（玉は除く）。
- * どのマスに利かせる前提にするかを決める必要がある。
- * @returns {{index: number, squares: number[]}[]}
+ * 相手の利きがあるマスに利いている自駒（玉は除く）と、同時に利かせられるマスの組。
+ * sets が2つ以上なら、どの組に利かせる前提にするかを決める必要がある。
+ * @returns {{index: number, squares: number[], sets: number[][]}[]}
  */
-export function piecesToAssign(reports, position, side) {
+export function coveringPieces(reports, position, side) {
   const contested = reports.filter((report) => report.opp.length > 0);
   return squaresOf(position, side)
     .filter((index) => position.board[index].type !== "K")
-    .map((index) => ({
-      index,
-      squares: contested.filter((report) => report.mine.includes(index)).map((report) => report.index),
-    }))
-    .filter(({ index, squares }) => coverConflicts(position, index, squares).length > 0);
+    .map((index) => {
+      const squares = contested.filter((report) => report.mine.includes(index)).map((report) => report.index);
+      return { index, squares, sets: coverSets(position, index, squares) };
+    })
+    .filter(({ squares }) => squares.length > 0);
+}
+
+/**
+ * 決める必要のある駒に、負けるマスが少なくなる組を割り当てる。
+ * 1枚ずつ、ほかの駒をそのままにして一番よい組へ替えていく（変わらなくなるまで）。
+ * @returns {Map<number, number[]>} 駒のマス → 利かせるマス
+ */
+export function defaultAssignments(reports, pieces) {
+  const choosing = pieces.filter(({ sets }) => sets.length > 1);
+  const assigned = new Map(choosing.map(({ index, sets }) => [index, sets[0]]));
+  // 負けるマスの数を最優先に、次に負けの幅、同数のマスの数で比べる
+  const cost = (candidate) =>
+    withAssignments(reports, candidate).reduce(
+      (sum, { diff }) => sum + (diff < 0 ? 100 - diff : diff === 0 ? 0.1 : 0),
+      0,
+    );
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const { index, sets } of choosing) {
+      for (const set of sets) {
+        if (cost(new Map([...assigned, [index, set]])) < cost(assigned) - 1e-6) {
+          assigned.set(index, set);
+          changed = true;
+        }
+      }
+    }
+  }
+  return assigned;
 }
 
 /**

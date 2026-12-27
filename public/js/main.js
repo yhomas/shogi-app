@@ -253,6 +253,7 @@ function render() {
     destinations: destinationIndexes(),
     lastMove: guide ? null : lastMoveIndex(),
     marks: guide?.marks ?? null,
+    arrows: guide?.arrows ?? [],
   });
   renderHands(shown.hands);
   syncControlStates();
@@ -328,11 +329,7 @@ function onHandClick(type) {
 
 function onSquareClick(column, rank) {
   if (phase !== "human" || position.turn !== mySide) return;
-  // ガイドの間は指せない。盤は、ガイドの答えを選ぶのに使う
-  if (drill.active) {
-    drill.onSquare(boardIndex(column, rank));
-    return;
-  }
+  if (drill.active) return; // ガイドの間は指せない
   const square = squareToEngine(column, rank);
 
   // 点滅している行き先をタップした → 指す
@@ -564,7 +561,7 @@ function showTurnChecks() {
     clearSelection();
     clearAnalysis(); // 候補手が見えると練習にならないので、ガイドが終わってから出す
     cancelAnalysis();
-    drill.start({ items: guided, position, side: mySide, style: drillConfig.style, sources: attackSources(position) });
+    drill.start({ items: guided, position, side: mySide, sources: attackSources(position) });
     return;
   }
   if (items.length === 0) {
@@ -581,14 +578,13 @@ const DRILL_KEY = "shogi-app.drill.v1";
 const ALL_GROUPS = "*"; // 「すべての項目」。グループに入れていない項目だけなら空文字
 
 function loadDrillConfig() {
-  const fallback = { on: false, group: null, style: "answer" };
+  const fallback = { on: false, group: null };
   try {
     const saved = JSON.parse(localStorage.getItem(DRILL_KEY) ?? "null");
     if (!saved || typeof saved !== "object") return fallback;
     return {
       on: saved.on === true,
       group: typeof saved.group === "string" ? saved.group : null,
-      style: saved.style === "show" ? "show" : "answer",
     };
   } catch (error) {
     return fallback;
@@ -621,8 +617,6 @@ const drill = createDrill({
     panel: document.getElementById("drill-panel"),
     progress: document.getElementById("drill-progress"),
     title: document.getElementById("drill-title"),
-    question: document.getElementById("drill-question"),
-    answer: document.getElementById("drill-answer"),
     result: document.getElementById("drill-result"),
     next: document.getElementById("drill-next"),
     skip: document.getElementById("drill-skip"),
@@ -685,9 +679,6 @@ function openDrillDialog() {
   }
   const preferred = drillConfig.group ?? (groups.includes("終盤") ? "終盤" : null);
   if (choices.some(([value]) => value === preferred)) ui.drillGroup.value = preferred;
-  for (const radio of document.querySelectorAll('input[name="drill-style"]')) {
-    radio.checked = radio.value === drillConfig.style;
-  }
   ui.drillStart.disabled = choices.length === 0;
   ui.drillStop.hidden = !drillConfig.on;
   ui.drillStart.textContent = drillConfig.on ? "この内容で始め直す" : "ガイドを始める";
@@ -704,8 +695,7 @@ ui.drillStart.addEventListener("click", () => {
     ui.drillStatus.textContent = "有効な項目がありません。「思考チェック編集」で有効にしてください。";
     return;
   }
-  const style = document.querySelector('input[name="drill-style"]:checked')?.value ?? "answer";
-  const saved = setDrillConfig({ on: true, group, style });
+  const saved = setDrillConfig({ on: true, group });
   document.getElementById("dlg-drill").close();
   showTurnChecks(); // 自分の手番なら、いまの局面から始まる
   render();

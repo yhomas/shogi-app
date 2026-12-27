@@ -4,7 +4,7 @@ import { attackSources, countAttacks } from "../public/js/attack-map.js";
 import { boardIndex, createInitialPosition, emptyHands } from "../public/js/state.js";
 import {
   coverConflicts, coverSets, exchangeOn, guideOf, kingSquare, knightThreat, matingLine, neighborReports, neighborSquares,
-  piecesToAssign, pinnedSquares, withAssignments,
+  coveringPieces, defaultAssignments, pinnedSquares, withAssignments,
 } from "../public/js/drill.js";
 
 const at = (square) => boardIndex(Number(square[0]), Number(square[1]));
@@ -93,7 +93,12 @@ test("利かせるマスを決める駒と、決めた前提での数え直し",
   // ５八の金が ６八 と ４八 を受けている。４八は 玉・金 対 と・香
   const position = board({ 59: "K", 58: "G", 67: "vP+", 47: "vP+", 46: "vL", 11: "vK" });
   const reports = neighborReports(position, "w");
-  assert.deepEqual(piecesToAssign(reports, position, "w"), [{ index: at("58"), squares: [at("68"), at("48")] }]);
+  const pieces = coveringPieces(reports, position, "w");
+  assert.deepEqual(pieces, [
+    { index: at("58"), squares: [at("68"), at("48")], sets: [[at("68")], [at("48")]] },
+  ]);
+  // ６八 は金が無くても 1対1、４八 は金が無いと負けるので、４八 に利かせるのを選ぶ
+  assert.deepEqual([...defaultAssignments(reports, pieces)], [[at("58"), [at("48")]]]);
   const diffs = (assigned) =>
     Object.fromEntries(withAssignments(reports, assigned).map((entry) => [entry.index, entry.diff]));
   const before = diffs(new Map());
@@ -102,9 +107,11 @@ test("利かせるマスを決める駒と、決めた前提での数え直し",
   assert.equal(after[at("48")], -1);
   assert.equal(after[at("68")], before[at("68")]);
   assert.equal(after[at("49")], before[at("49")], "相手の利きが無いマスは変わらない");
-  // 相手の利きが1マスだけなら、決める必要は無い
+  // 相手の利きが1マスだけなら、決める必要は無いが、一覧には出す
   const single = board({ 59: "K", 58: "G", 47: "vP+", 11: "vK" });
-  assert.deepEqual(piecesToAssign(neighborReports(single, "w"), single, "w"), []);
+  const only = coveringPieces(neighborReports(single, "w"), single, "w");
+  assert.deepEqual(only.map(({ sets }) => sets), [[[at("48")]]]);
+  assert.equal(defaultAssignments(neighborReports(single, "w"), only).size, 0);
 });
 
 test("取り合いは安い駒から使い、玉は最後に取る", () => {
