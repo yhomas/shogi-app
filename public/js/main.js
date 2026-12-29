@@ -17,8 +17,8 @@ import { GUIDE_TYPES } from "./drill.js";
 import { createDrill } from "./drill-view.js";
 import { renderBoard } from "./board.js";
 import { lastMoveMark } from "./last-move.js";
-import { describeScore, formatPv } from "./pv-text.js";
-import { shogiMoveText, shogiPvText } from "./move-text.js";
+import { describeScore, formatPv, squareToJapanese } from "./pv-text.js";
+import { nameOf, shogiMoveText, shogiPvText } from "./move-text.js";
 import { createEngine, guardCrossOriginIsolation } from "./usi-engine.js";
 import { applyMove, destinationsFrom, enumerateLegalMoves, replayMoves, resolveMove } from "./moves.js";
 import { parseKif } from "./kif-parser.js";
@@ -251,7 +251,8 @@ function render() {
     mySide,
     selected: selectedIndex(),
     destinations: destinationIndexes(),
-    lastMove: guide ? null : lastMoveIndex(),
+    // 取り合いや詰みの手順を盤で進めている間は、実際の局面ではないので付けない
+    lastMove: shown === position ? lastMoveIndex() : null,
     marks: guide?.marks ?? null,
     arrows: guide?.arrows ?? [],
   });
@@ -449,12 +450,23 @@ function closeCheckPanel() {
   drill.stop(); // 局面が変わるので、ガイドも終える
 }
 
+/** 最後の手を、いまの盤にある駒から書く。「右」「直」などの区別は付かない。 */
+function lastMoveFromBoard() {
+  const dropped = lastMoveInfo.raw.includes("@");
+  const to = dropped ? lastMoveInfo.raw.split("@")[1] : lastMoveInfo.raw.slice(2, 4);
+  const { column, rank } = engineToSquare(to);
+  const piece = position.board[boardIndex(column, rank)];
+  if (!piece) return "";
+  const name = lastMoveInfo.raw.endsWith("+") ? `${nameOf({ ...piece, promoted: false })}成` : nameOf(piece);
+  return `${piece.owner === "w" ? "▲" : "△"}${squareToJapanese(to)}${name}${dropped ? "打" : ""}`;
+}
+
 /** 相手の直前の手を、棋譜と同じ書き方（△３四歩）で示す。無ければ空文字。 */
 function describeLastMove() {
   if (!lastMoveInfo) return "";
   // 直前の局面は、履歴の最後の1件（手を指す直前に控えた局面）
   const before = history[history.length - 1];
-  if (!before) return "";
+  if (!before) return lastMoveFromBoard(); // 棋譜の途中から始めた直後は、履歴がまだ無い
   try {
     return shogiMoveText(lastMoveInfo.raw, before.position, before.legalMoves);
   } catch (error) {
@@ -561,7 +573,7 @@ function showTurnChecks() {
     clearSelection();
     clearAnalysis(); // 候補手が見えると練習にならないので、ガイドが終わってから出す
     cancelAnalysis();
-    drill.start({ items: guided, position, side: mySide, sources: attackSources(position) });
+    drill.start({ items: guided, position, side: mySide, lastMove: describeLastMove(), sources: attackSources(position) });
     return;
   }
   if (items.length === 0) {
@@ -616,6 +628,7 @@ const drill = createDrill({
   elements: {
     panel: document.getElementById("drill-panel"),
     progress: document.getElementById("drill-progress"),
+    lastMove: document.getElementById("drill-last-move"),
     title: document.getElementById("drill-title"),
     result: document.getElementById("drill-result"),
     next: document.getElementById("drill-next"),

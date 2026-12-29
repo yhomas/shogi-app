@@ -689,6 +689,9 @@ button.hand-piece,
 .sq.drill-focus { outline: 4px solid #1f7a2e; outline-offset: -4px; background: rgba(255, 255, 190, 0.75); }
 .sq.drill-danger { outline: 4px solid #b01818; outline-offset: -4px; background: rgba(255, 190, 170, 0.75); }
 
+/* 最後の手のマスがガイドの印と重なったら、最後の手の枠を内側に描いて両方見せる */
+.sq.last-opp-to:is(.drill-near, .drill-mine, .drill-focus, .drill-danger)::before { inset: 5px; }
+
 /* 利きの差（＋なら自分の勝ち） */
 .drill-badge {
   position: absolute;
@@ -711,6 +714,7 @@ button.hand-piece,
 
 #drill-panel > .bar { margin-bottom: 8px; }
 #drill-panel p { margin: 0 0 6px; font-size: 14px; }
+#drill-last-move { margin-left: 8px; color: var(--opp); font-size: 14px; }
 #drill-title { color: #5a3d10; font-weight: 700; }
 #drill-result .bar { margin-bottom: 6px; gap: 6px; }
 #drill-result .bar .label { font-weight: 700; min-width: 5em; }

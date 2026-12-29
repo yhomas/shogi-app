@@ -299,11 +299,12 @@ export function createDrill({ elements: ui, render, onFinish, findMate }) {
 
   /**
    * ガイドを始める。
-   * @param {{items: object[], position: object, side: "w"|"b", sources: object}} options sources は attackSources の結果
+   * @param {{items: object[], position: object, side: "w"|"b", lastMove: string, sources: object}} options
+   *   lastMove は最後に指された手の書き方（無ければ空文字）。sources は attackSources の結果
    */
-  function start({ items, position, side, sources }) {
+  function start({ items, position, side, lastMove, sources }) {
     run = {
-      items, position, side, sources, itemAt: 0, page: null, playing: null,
+      items, position, side, lastMove, sources, itemAt: 0, page: null, playing: null,
       reports: neighborReports(position, side),
       assigned: new Map(), // 駒のマス → 利かせる前提のマス
     };
@@ -338,6 +339,7 @@ export function createDrill({ elements: ui, render, onFinish, findMate }) {
     const last = run.itemAt === run.items.length - 1;
     ui.panel.hidden = false;
     ui.progress.textContent = `${run.itemAt + 1}/${run.items.length}`;
+    ui.lastMove.textContent = run.lastMove ? `相手の指し手 ${run.lastMove}` : "";
     ui.title.textContent = run.items[run.itemAt].text;
     ui.result.replaceChildren(...run.page.content());
     ui.next.textContent = last ? "確認した（指す）" : "確認した（次へ）";
